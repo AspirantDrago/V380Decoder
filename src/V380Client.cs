@@ -17,7 +17,7 @@ namespace V380Decoder.src
         private TcpClient authClient, streamClient;
         private NetworkStream authStream, streamStream;
         private string ip;
-        private static readonly TimeSpan RelayRefreshInterval = TimeSpan.FromMinutes(5);
+        private readonly TimeSpan relayRefreshInterval;
         private long lastMediaPacket = Stopwatch.GetTimestamp();
         private long lastRelayLookup;
         private readonly int port;
@@ -60,8 +60,12 @@ namespace V380Decoder.src
 
 
 
-        public V380Client(string ip, int port, uint deviceId, string username, string password, SourceStream source, OutputMode mode, bool enableMjpeg)
+        public V380Client(string ip, int port, uint deviceId, string username, string password,
+            SourceStream source, OutputMode mode, bool enableMjpeg,
+            int relayRefreshMinutes = ArgParser.DefaultRelayRefreshMinutes)
         {
+            ArgumentOutOfRangeException.ThrowIfNegative(relayRefreshMinutes);
+            relayRefreshInterval = TimeSpan.FromMinutes(relayRefreshMinutes);
             this.ip = ip;
             this.port = port;
             this.deviceId = deviceId;
@@ -149,12 +153,14 @@ namespace V380Decoder.src
             monitoring.Stopped();
         }
 
+        private bool ShouldRefreshRelay() =>
+            source == SourceStream.Cloud && relayRefreshInterval > TimeSpan.Zero &&
+            Stopwatch.GetElapsedTime(lastMediaPacket) >= relayRefreshInterval &&
+            (lastRelayLookup == 0 || Stopwatch.GetElapsedTime(lastRelayLookup) >= relayRefreshInterval);
+
         private void RefreshRelayAfterMediaSilence(CancellationToken ct)
         {
-            if (source != SourceStream.Cloud ||
-                Stopwatch.GetElapsedTime(lastMediaPacket) < RelayRefreshInterval ||
-                (lastRelayLookup != 0 && Stopwatch.GetElapsedTime(lastRelayLookup) < RelayRefreshInterval))
-                return;
+            if (!ShouldRefreshRelay()) return;
 
             lastRelayLookup = Stopwatch.GetTimestamp();
             try
@@ -165,11 +171,11 @@ namespace V380Decoder.src
                     .GetAwaiter().GetResult();
                 if (string.IsNullOrEmpty(relay))
                 {
-                    Console.Error.WriteLine("[V380] No relay returned after five minutes without media; retaining current relay");
+                    Console.Error.WriteLine("[V380] No relay returned after media silence; retaining current relay");
                     return;
                 }
 
-                Console.Error.WriteLine($"[V380] Relay lookup after five minutes without media: {ip} -> {relay}");
+                Console.Error.WriteLine($"[V380] Relay lookup after media silence: {ip} -> {relay}");
                 ip = relay;
             }
             catch (Exception ex) when (!ct.IsCancellationRequested)
@@ -479,9 +485,7 @@ namespace V380Decoder.src
                     monitoring.PacketReceived(payLen);
                     if (type is 0x00 or 0x01 or 0x28 or 0x29 or 0x16 or 0x1A)
                         lastMediaPacket = Stopwatch.GetTimestamp();
-                    else if (source == SourceStream.Cloud &&
-                             Stopwatch.GetElapsedTime(lastMediaPacket) >= RelayRefreshInterval &&
-                             (lastRelayLookup == 0 || Stopwatch.GetElapsedTime(lastRelayLookup) >= RelayRefreshInterval))
+                    else if (ShouldRefreshRelay())
                         break;
 
                     if (type == 0x5B)

@@ -13,6 +13,7 @@ namespace V380Decoder.src
         private bool authenticated;
         private Thread readThread;
         private volatile bool playing;
+        private volatile bool audioSetup, videoSetup;
         private volatile bool alive = true;
 
         // interleaved channels negotiated in SETUP
@@ -53,7 +54,12 @@ namespace V380Decoder.src
         // ── RTSP request reader ──────────────────────────────────
         void ReadLoop()
         {
-            var sb = new StringBuilder();
+            // RTSP over TCP carries both text requests and binary interleaved frames
+            // ("$" + channel + uint16 length + payload, RFC 2326 §10.12) on the same socket.
+            // Clients send RTCP receiver reports this way while playing; they must be
+            // skipped, not parsed as text, or the next request (e.g. a keep-alive OPTIONS)
+            // is garbled, answered with 501, and the client tears the session down.
+            var pending = new List<byte>(8192);
             var buf = new byte[4096];
             try
             {
@@ -61,20 +67,46 @@ namespace V380Decoder.src
                 {
                     int n = ns.Read(buf, 0, buf.Length);
                     if (n <= 0) break;
-                    sb.Append(Encoding.ASCII.GetString(buf, 0, n));
-                    string raw = sb.ToString();
-                    int end;
-                    while ((end = raw.IndexOf("\r\n\r\n", StringComparison.Ordinal)) >= 0)
+                    pending.AddRange(new ArraySegment<byte>(buf, 0, n));
+
+                    while (pending.Count > 0)
                     {
-                        string req = raw[..(end + 4)];
-                        raw = raw[(end + 4)..];
-                        HandleRequest(req);
+                        if (pending[0] == (byte)'$')
+                        {
+                            if (pending.Count < 4) break;
+                            int frameLen = 4 + ((pending[2] << 8) | pending[3]);
+                            if (pending.Count < frameLen) break;
+                            pending.RemoveRange(0, frameLen);   // client RTCP, ignore
+                            continue;
+                        }
+
+                        int headerEnd = IndexOfHeaderEnd(pending);
+                        if (headerEnd < 0)
+                        {
+                            if (pending.Count > 64 * 1024) pending.Clear(); // junk, resync
+                            break;
+                        }
+                        string head = Encoding.ASCII.GetString(pending.GetRange(0, headerEnd).ToArray());
+                        int bodyLen = 0;
+                        var cl = System.Text.RegularExpressions.Regex.Match(head, @"(?im)^Content-Length:\s*(\d+)");
+                        if (cl.Success) bodyLen = int.Parse(cl.Groups[1].Value);
+                        if (pending.Count < headerEnd + bodyLen) break;
+                        pending.RemoveRange(0, headerEnd + bodyLen);
+                        HandleRequest(head);
                     }
-                    sb.Clear(); sb.Append(raw);
                 }
             }
             catch { }
             finally { Close(); }
+        }
+
+        // Index just past the first "\r\n\r\n", or -1.
+        static int IndexOfHeaderEnd(List<byte> b)
+        {
+            for (int i = 3; i < b.Count; i++)
+                if (b[i] == '\n' && b[i - 1] == '\r' && b[i - 2] == '\n' && b[i - 3] == '\r')
+                    return i + 1;
+            return -1;
         }
 
         // ── Authentication ──────────────────────────────────
@@ -134,7 +166,7 @@ namespace V380Decoder.src
             switch (method)
             {
                 case "OPTIONS":
-                    Reply(cseq, "Public: OPTIONS,DESCRIBE,SETUP,PLAY,TEARDOWN");
+                    Reply(cseq, "Public: OPTIONS,DESCRIBE,SETUP,PLAY,TEARDOWN,GET_PARAMETER,SET_PARAMETER");
                     break;
 
                 case "DESCRIBE":
@@ -154,8 +186,8 @@ namespace V380Decoder.src
                         byte ch = (byte)(isAudio ? 2 : 0);
                         var m = System.Text.RegularExpressions.Regex.Match(transport, @"interleaved=(\d+)-(\d+)");
                         if (m.Success) ch = byte.Parse(m.Groups[1].Value);
-                        if (isAudio) audioCh = ch;
-                        else videoCh = ch;
+                        if (isAudio) { audioCh = ch; audioSetup = true; }
+                        else { videoCh = ch; videoSetup = true; }
 
                         Reply(cseq,
                             $"Transport: RTP/AVP/TCP;unicast;interleaved={ch}-{ch + 1}",
@@ -169,6 +201,11 @@ namespace V380Decoder.src
                         $"RTP-Info: url={url}/trackID=0;seq={videoSeq},url={url}/trackID=1;seq={audioSeq}");
                     playing = true;
                     Console.Error.WriteLine($"[RTSP#{id}] playing");
+                    break;
+
+                case "GET_PARAMETER":   // common keep-alive
+                case "SET_PARAMETER":
+                    Reply(cseq, "Session: 1");
                     break;
 
                 case "TEARDOWN":
@@ -204,7 +241,7 @@ namespace V380Decoder.src
         // ── RTP video push (Annex-B H.264/H.265 → RTP) ──────────
         public void PushVideo(FrameData f)
         {
-            if (!playing) return;
+            if (!playing || !videoSetup) return;
 
             // Advance once per access unit; use the advertised rate, or 12 fps.
             uint tick = f.FrameRate is > 0 and <= 120 ? 90000u / f.FrameRate : 7500u;
@@ -308,20 +345,22 @@ namespace V380Decoder.src
             }
         }
 
-        // ── RTP audio push  (PCMA raw samples) ──────────────────
+        // ── RTP audio push (negotiated 8 kHz mono samples) ──────
         public void PushAudio(FrameData f)
         {
-            if (!playing) return;
+            if (!playing || !audioSetup) return;
 
             // Use synthetic RTP timestamps to prevent DTS discontinuities
             // 160 samples per chunk at 8 kHz = 20 ms of audio per RTP packet
-            const int CHUNK = 160;
+            int bytesPerSample = RtspAudio.BytesPerSample(server.AudioCodec);
+            if (f.Payload == null || f.Payload.Length % bytesPerSample != 0) return;
+            int CHUNK = 160 * bytesPerSample;
             for (int off = 0; off < f.Payload.Length; off += CHUNK)
             {
                 int len = Math.Min(CHUNK, f.Payload.Length - off);
-                SendRtp(audioCh, 8, audioSeq++, audioRtpClock, audioSsrc,
+                SendRtp(audioCh, RtspAudio.PayloadType(server.AudioCodec), audioSeq++, audioRtpClock, audioSsrc,
                         f.Payload, off, len, marker: false);
-                audioRtpClock += (uint)len;
+                audioRtpClock += (uint)(len / bytesPerSample);
             }
         }
 

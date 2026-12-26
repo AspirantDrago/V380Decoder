@@ -33,21 +33,48 @@ dotnet test tests/V380Decoder.Tests/V380Decoder.Tests.csproj --configuration Rel
 
 ## Audio compatibility
 
-Legacy `0x1A` G.711 A-law audio passes through unchanged. For `0x16` audio,
-the decoder recognizes complete 256-byte mono IMA/DVI ADPCM blocks, decrypts
-at the media boundary (16/18/20-byte transport header), and converts each
-block to 505 PCMA samples. RTSP continues to advertise `PCMA/8000/1`, so
-clients need no ADPCM support. This conversion is in-process and does not
-require FFmpeg. `--output audio` also emits A-law for recognized IMA frames.
+Legacy `0x1A` G.711 A-law (PCMA) audio is preserved. For `0x16` audio,
+the decoder accepts complete 256-byte mono IMA/DVI ADPCM blocks at 8 kHz,
+detects the 16/18/20-byte transport header before decryption, and converts
+each block to 505 samples for RTSP. FFmpeg is not needed for audio.
 
-The same valid block layout must occur on two consecutive frames before
-sound is forwarded. Unsupported layouts stay muted and produce an
-`[AUDIO] unsupported 0x16 layout bytes=...` diagnostic. Successful detection
-logs `[AUDIO] type=0x16 codec=IMA-ADPCM header=... output=PCMA/8000/1`.
+The decoder requires two distinct, consecutive, unambiguous frames with the
+same layout; duplicate identities do not confirm a format. Invalid blocks,
+ambiguous plaintext/ciphertext, fragment discontinuities and reconnects
+reset detection. Unsupported data is muted, with a rate-limited diagnostic.
+Audio frames are limited to 64 KiB of media plus the transport header.
+Video-only output skips audio processing. RTSP sends audio only when its
+track has been set up by the client.
 
-The previous `0x16` path discarded 20 bytes before AES decryption and skipped
-RTSP audio entirely. Cameras with a 16-byte transport header consequently
-lost four media bytes and decrypted misaligned AES blocks.
+`--output audio` writes raw bytes to stdout; `--audio-format` selects:
+
+| Format | Output |
+|---|---|
+| `pcma` (default) | G.711 A-law, 8000 Hz, mono, for both recognized codecs |
+| `pcm` | Signed 16-bit little-endian PCM, 8000 Hz, mono |
+| `native` | Decrypted PCMA bytes for 0x1A or validated raw 256-byte IMA blocks for 0x16 |
+
+For example, pipe PCM to `ffplay -f s16le -ar 8000 -ac 1 -i pipe:0`.
+Native output has no container header or codec signaling; inspect the
+startup audio diagnostic and use a decoder appropriate to the format.
+If the camera changes codec, native output refuses to mix codecs in
+the same stdout stream. The default PCMA normalizes both codecs; callers
+that previously consumed raw 0x16 data can explicitly select native.
+The stdout option does not change RTSP. Select the RTP audio encoding independently with
+`--rtsp-audio-codec pcma|pcmu|l16` (8 kHz mono):
+- `pcma` (default): G.711 A-law, RTP payload type 8, 64 kbit/s.
+- `pcmu`: G.711 μ-law, RTP payload type 0, 64 kbit/s.
+- `l16`: signed 16-bit big-endian PCM, dynamic RTP payload type 98, 128 kbit/s;
+  standalone RTSP only (cannot be combined with ONVIF).
+
+PCMA and PCMU are announced as G711 in ONVIF Media1; SDP distinguishes them.
+Legacy PCMA audio is passed through for PCMA and converted for PCMU or L16.
+The camera's native IMA WAV blocks are not RTP DVI4 packets.
+
+RTP timestamps advance by the number of transmitted samples, not unreliable
+camera timestamps. Dropped audio is not reconstructed; synchronization
+after loss or reconnection still requires validation on physical equipment.
+
 
 ## Tested Cameras
 
@@ -79,6 +106,8 @@ camera format, so logs from additional models are welcome.
 | `--port` | `8800` | No | Camera port |
 | `--source` | `lan` | No | Connection source: `lan` or `cloud` |
 | `--output` | `rtsp` | No | Output mode: `video`, `audio`, or `rtsp` |
+| `--audio-format` | `pcma` | No | Stdout audio: `pcma`, `pcm`, or `native` |
+| `--rtsp-audio-codec` | `pcma` | No | RTSP audio: `pcma`, `pcmu`, or `l16` (standalone RTSP only) |
 | `--enable-onvif` | `false` | No | Enable ONVIF server (requires `output=rtsp`) |
 | `--enable-api` | `false` | No | Enable Web UI and REST API |
 | `--enable-mjpeg` | `false` | No | Enable Mjpeg stream |

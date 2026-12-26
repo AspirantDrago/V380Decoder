@@ -11,6 +11,8 @@ namespace V380Decoder.src
 
     internal sealed class VideoPayloadDecoder
     {
+        private const int MinimumPayloadScore = 10;
+        private const int LegacyH264PaddingLimit = 16;
         private readonly byte[] aesKey;
         private bool selectionConfirmed;
 
@@ -50,8 +52,7 @@ namespace V380Decoder.src
                     SelectedMode.Value,
                     SelectedHeaderSize,
                     out payload,
-                    out int confirmedScore) &&
-                confirmedScore >= 10)
+                    out int confirmedScore))
             {
                 LastScore = confirmedScore;
                 selectionChanged = false;
@@ -109,7 +110,7 @@ namespace V380Decoder.src
                 bestHeaderSize = candidate.headerSize;
             }
 
-            if (bestPayload == null || bestScore < 10)
+            if (bestPayload == null)
             {
                 payload = Array.Empty<byte>();
                 selectionChanged = false;
@@ -155,8 +156,19 @@ namespace V380Decoder.src
                 return false;
             }
 
-            score = AnnexB.Score(payload, codec) - leadingBytes * 5;
-            return score > int.MinValue;
+            int payloadScore = AnnexB.Score(payload, codec);
+            if (payloadScore < MinimumPayloadScore)
+            {
+                // In particular, never subtract from the int.MinValue invalid-payload sentinel.
+                score = int.MinValue;
+                return false;
+            }
+
+            // Padding affects candidate ranking, not whether an otherwise valid
+            // H.264 inter frame within the legacy start-code search window is accepted.
+            score = payloadScore - leadingBytes * 5;
+            return score >= MinimumPayloadScore ||
+                   (codec == VideoCodec.H264 && leadingBytes < LegacyH264PaddingLimit);
         }
 
         private void Decrypt(byte[] data, VideoDecryptMode mode)

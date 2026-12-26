@@ -1,6 +1,6 @@
 namespace V380Decoder.src
 {
-    // PCM and Native refer to stdout; PCMU and L16 are RTP encodings.
+    // PCM uses little-endian samples on stdout; the RTP equivalent is L16.
     public enum AudioOutputFormat { Pcma, Pcm, Native, Pcmu, L16 }
 
     internal static class AudioOutput
@@ -8,9 +8,10 @@ namespace V380Decoder.src
         public static AudioOutputFormat Parse(string value) => value?.ToLowerInvariant() switch
         {
             "pcma" => AudioOutputFormat.Pcma,
+            "pcmu" => AudioOutputFormat.Pcmu,
             "pcm" => AudioOutputFormat.Pcm,
             "native" => AudioOutputFormat.Native,
-            _ => throw new ArgumentException("--audio-format must be pcma, pcm, or native.")
+            _ => throw new ArgumentException("--audio-format must be pcma, pcmu, pcm, or native.")
         };
 
         public static string Describe(AudioOutputFormat format, bool ima) => format switch
@@ -30,12 +31,12 @@ namespace V380Decoder.src
 
     internal static class RtspAudio
     {
-        public static RtspAudioCodec Parse(string value) => value?.ToLowerInvariant() switch
+        public static RtspAudioCodec FromOutputFormat(AudioOutputFormat format) => format switch
         {
-            "pcma" => RtspAudioCodec.Pcma,
-            "pcmu" => RtspAudioCodec.Pcmu,
-            "l16" => RtspAudioCodec.L16,
-            _ => throw new ArgumentException("--rtsp-audio-codec must be pcma, pcmu, or l16.")
+            AudioOutputFormat.Pcma => RtspAudioCodec.Pcma,
+            AudioOutputFormat.Pcmu => RtspAudioCodec.Pcmu,
+            AudioOutputFormat.Pcm => RtspAudioCodec.L16,
+            _ => throw new ArgumentException("--audio-format native is supported only with --output audio.")
         };
 
         // RFC 3551: static PT 0 and 8; mono L16 at 8 kHz needs a dynamic PT.

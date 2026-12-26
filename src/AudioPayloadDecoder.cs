@@ -1,76 +1,164 @@
+using System.Buffers.Binary;
 using System.Security.Cryptography;
 
 namespace V380Decoder.src
 {
+    internal enum AudioDecodeStatus
+    {
+        AwaitingConfirmation, Decoded, Duplicate, InvalidLength, InvalidBlock, Ambiguous
+    }
+
     internal sealed class AudioPayloadDecoder(byte[] aesKey)
     {
+        // More than 16 seconds of mono, 8 kHz ADPCM per frame is not a reasonable
+        // live audio packet. Bound allocations separately from large video frames.
+        internal const int MaxFrameBytes = 64 * 1024 + 20;
+        internal const int BlockBytes = 256;
+        internal const int BlockSamples = 505;
+
         private (int header, bool decrypt)? pending;
         private (int header, bool decrypt)? selected;
+        private const int IdentityWindow = 64;
+        private readonly HashSet<(uint id, ulong timestamp)> recentFrames = new();
+        private readonly Queue<(uint id, ulong timestamp)> frameOrder = new();
         public int HeaderSize => selected?.header ?? pending?.header ?? 0;
         public bool Decrypts => selected?.decrypt ?? pending?.decrypt ?? false;
         public bool Confirmed => selected.HasValue;
+        public AudioDecodeStatus Status { get; private set; } = AudioDecodeStatus.AwaitingConfirmation;
 
-        public void Reset() { pending = null; selected = null; }
-
-        public bool TryDecodeIma(byte[] frame, bool encrypted, out byte[] alaw, out bool changed)
+        public void Reset()
         {
-            alaw = Array.Empty<byte>();
-            changed = false;
-            if (selected.HasValue &&
-                TryCandidate(frame, selected.Value.header, selected.Value.decrypt, out var confirmed))
-            {
-                alaw = DecodeBlocks(confirmed);
-                return true;
-            }
-
-            selected = null;
-            foreach (int header in new[] { 16, 18, 20 })
-            {
-                foreach (bool decrypt in encrypted ? new[] { true, false } : new[] { false })
-                {
-                    if (!TryCandidate(frame, header, decrypt, out var data)) continue;
-                    var candidate = (header, decrypt);
-                    // An accidental valid state header in ciphertext must not become audio.
-                    // Require the same layout on two consecutive frames before emitting it.
-                    if (pending == candidate)
-                    {
-                        selected = candidate;
-                        changed = true;
-                        alaw = DecodeBlocks(data);
-                        return true;
-                    }
-                    pending = candidate;
-                    return false;
-                }
-            }
             pending = null;
-            return false;
+            selected = null;
+            recentFrames.Clear();
+            frameOrder.Clear();
+            Status = AudioDecodeStatus.AwaitingConfirmation;
         }
 
-        private bool TryCandidate(byte[] frame, int header, bool decrypt, out byte[] data)
+        public bool TryDecodeIma(byte[] frame, bool encrypted, out byte[] output, out bool changed,
+            AudioOutputFormat format = AudioOutputFormat.Pcma)
         {
-            data = Array.Empty<byte>();
-            int length = frame.Length - header;
-            // V380 IMA/DVI mono blocks are 256 bytes (505 samples at 8 kHz).
-            // Only accept complete blocks, never guess that an arbitrary 0x16 is PCMA.
-            if (length <= 0 || length % 256 != 0) return false;
-            data = frame[header..];
-            if (decrypt)
+            output = Array.Empty<byte>();
+            changed = false;
+
+            if (frame == null || frame.Length < 16 || frame.Length > MaxFrameBytes)
+                return Reject(AudioDecodeStatus.InvalidLength);
+
+            int header = frame.Length % BlockBytes;
+            if (header is not (16 or 18 or 20) || frame.Length <= header)
+                return Reject(AudioDecodeStatus.InvalidLength);
+
+            // IDs need not be consecutive (video may share the numbering), and
+            // timestamps can repeat. The same identity is not new confirmation.
+            var identity = (BinaryPrimitives.ReadUInt32LittleEndian(frame),
+                            BinaryPrimitives.ReadUInt64LittleEndian(frame.AsSpan(8)));
+            if (!recentFrames.Add(identity))
+            {
+                Status = AudioDecodeStatus.Duplicate;
+                return false;
+            }
+            frameOrder.Enqueue(identity);
+            if (frameOrder.Count > IdentityWindow) recentFrames.Remove(frameOrder.Dequeue());
+
+            ReadOnlySpan<byte> original = frame.AsSpan(header);
+            bool plaintextValid = ValidBlocks(original);
+            byte[] decrypted = null;
+            bool decryptedValid = false;
+            if (encrypted)
             {
                 using var aes = Aes.Create();
                 aes.Key = aesKey;
-                data = aes.DecryptEcb(data, PaddingMode.None);
+                decrypted = aes.DecryptEcb(original, PaddingMode.None);
+                decryptedValid = ValidBlocks(decrypted);
             }
-            for (int i = 0; i < data.Length; i += 256)
-                if (!ImaAdpcm.HasValidHeader(data.AsSpan(i, 256))) return false;
+
+            // Do not guess if both interpretations happen to have valid headers.
+            // Reconfirm on unambiguous frames, even after a layout was selected.
+            if (plaintextValid && decryptedValid)
+                return Reject(AudioDecodeStatus.Ambiguous);
+            if (!plaintextValid && !decryptedValid)
+                return Reject(AudioDecodeStatus.InvalidBlock);
+
+            var candidate = (header, decrypt: decryptedValid);
+            if (selected != candidate)
+            {
+                selected = null;
+                if (pending != candidate)
+                {
+                    pending = candidate;
+                    Status = AudioDecodeStatus.AwaitingConfirmation;
+                    return false;
+                }
+                selected = candidate;
+                changed = true;
+            }
+
+            ReadOnlySpan<byte> media = decryptedValid ? decrypted : original;
+            output = DecodeBlocks(media, format);
+            Status = AudioDecodeStatus.Decoded;
             return true;
         }
 
-        private static byte[] DecodeBlocks(byte[] data)
+        // Legacy PCMA used the fixed 16-byte header and decrypts complete AES
+        // blocks only. Keep the existing tail semantics for both v20 and v21.
+        internal bool TryDecodeLegacy(byte[] frame, bool encrypted, AudioOutputFormat format, out byte[] output)
         {
-            var output = new byte[data.Length / 256 * 505];
-            for (int i = 0, offset = 0; i < data.Length; i += 256, offset += 505)
-                ImaAdpcm.DecodeToAlaw(data.AsSpan(i, 256)).CopyTo(output, offset);
+            Reset();
+            output = Array.Empty<byte>();
+            if (frame == null || frame.Length <= 16 || frame.Length > MaxFrameBytes)
+                return Reject(AudioDecodeStatus.InvalidLength);
+            var media = frame[16..];
+            int aligned = media.Length / 16 * 16;
+            if (encrypted && aligned > 0)
+            {
+                using var aes = Aes.Create();
+                aes.Key = aesKey;
+                aes.DecryptEcb(media.AsSpan(0, aligned), PaddingMode.None).CopyTo(media, 0);
+            }
+            output = format switch
+            {
+                AudioOutputFormat.Pcm => ImaAdpcm.DecodeAlawToPcm(media),
+                AudioOutputFormat.L16 => ImaAdpcm.DecodeAlawToPcm(media, bigEndian: true),
+                AudioOutputFormat.Pcmu => ImaAdpcm.DecodeAlawToMulaw(media),
+                _ => media
+            };
+            Status = AudioDecodeStatus.Decoded;
+            return true;
+        }
+
+        private bool Reject(AudioDecodeStatus status)
+        {
+            pending = null;
+            selected = null;
+            Status = status;
+            return false;
+        }
+
+        private static bool ValidBlocks(ReadOnlySpan<byte> data)
+        {
+            if (data.Length == 0 || data.Length % BlockBytes != 0) return false;
+            for (int i = 0; i < data.Length; i += BlockBytes)
+                if (!ImaAdpcm.HasValidHeader(data.Slice(i, BlockBytes))) return false;
+            return true;
+        }
+
+        private static byte[] DecodeBlocks(ReadOnlySpan<byte> data, AudioOutputFormat format)
+        {
+            if (format == AudioOutputFormat.Native) return data.ToArray();
+            int bytesPerBlock = BlockSamples * (format is AudioOutputFormat.Pcm or AudioOutputFormat.L16 ? 2 : 1);
+            var output = new byte[data.Length / BlockBytes * bytesPerBlock];
+            for (int i = 0, offset = 0; i < data.Length; i += BlockBytes, offset += bytesPerBlock)
+            {
+                var block = data.Slice(i, BlockBytes);
+                var decoded = format switch
+                {
+                    AudioOutputFormat.Pcm => ImaAdpcm.DecodeToPcm(block),
+                    AudioOutputFormat.L16 => ImaAdpcm.DecodeToPcm(block, bigEndian: true),
+                    AudioOutputFormat.Pcmu => ImaAdpcm.DecodeToMulaw(block),
+                    _ => ImaAdpcm.DecodeToAlaw(block)
+                };
+                decoded.CopyTo(output, offset);
+            }
             return output;
         }
     }

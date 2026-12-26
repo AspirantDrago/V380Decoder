@@ -171,7 +171,7 @@ namespace V380Decoder.src
             if (enableOnvif)
             {
                 if (secure)
-                    Console.Error.WriteLine($"[ONVIF] http://{ipAddress}:{httpPort}/onvif/device_service (WS-Security enabled: {username})");
+                    Console.Error.WriteLine($"[ONVIF] http://{ipAddress}:{httpPort}/onvif/device_service (authentication enabled)");
                 else
                     Console.Error.WriteLine($"[ONVIF] http://{ipAddress}:{httpPort}/onvif/device_service");
 

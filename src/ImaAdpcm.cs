@@ -23,11 +23,82 @@ namespace V380Decoder.src
 
         public static byte[] DecodeToAlaw(ReadOnlySpan<byte> block)
         {
+            var samples = DecodeSamples(block);
+            var output = new byte[samples.Length];
+            for (int i = 0; i < samples.Length; i++) output[i] = EncodeAlaw(samples[i]);
+            return output;
+        }
+
+        public static byte[] DecodeToPcm(ReadOnlySpan<byte> block, bool bigEndian = false)
+        {
+            var samples = DecodeSamples(block);
+            var output = new byte[samples.Length * 2];
+            for (int i = 0; i < samples.Length; i++)
+                WriteSample(output.AsSpan(i * 2), samples[i], bigEndian);
+            return output;
+        }
+
+        internal static byte[] DecodeAlawToPcm(ReadOnlySpan<byte> alaw, bool bigEndian = false)
+        {
+            var pcm = new byte[alaw.Length * 2];
+            for (int i = 0; i < alaw.Length; i++)
+            {
+                WriteSample(pcm.AsSpan(i * 2), DecodeAlaw(alaw[i]), bigEndian);
+            }
+            return pcm;
+        }
+
+        public static byte[] DecodeToMulaw(ReadOnlySpan<byte> block)
+        {
+            var samples = DecodeSamples(block);
+            var output = new byte[samples.Length];
+            for (int i = 0; i < samples.Length; i++) output[i] = EncodeMulaw(samples[i]);
+            return output;
+        }
+
+        internal static byte[] DecodeAlawToMulaw(ReadOnlySpan<byte> alaw)
+        {
+            var output = new byte[alaw.Length];
+            for (int i = 0; i < alaw.Length; i++) output[i] = EncodeMulaw(DecodeAlaw(alaw[i]));
+            return output;
+        }
+
+        private static short DecodeAlaw(byte value)
+        {
+            int code = value ^ 0x55;
+            int magnitude = AlawMagnitude(code & 127);
+            return (short)((code & 128) != 0 ? magnitude : -magnitude);
+        }
+
+        private static void WriteSample(Span<byte> buffer, short sample, bool bigEndian)
+        {
+            if (bigEndian) BinaryPrimitives.WriteInt16BigEndian(buffer, sample);
+            else BinaryPrimitives.WriteInt16LittleEndian(buffer, sample);
+        }
+
+        internal static byte EncodeMulaw(int sample)
+        {
+            int magnitude = Math.Abs(sample >> 2);
+            int low = 0, high = 127;
+            while (low < high)
+            {
+                int middle = (low + high) / 2;
+                int threshold = (MulawMagnitude(middle) + MulawMagnitude(middle + 1) + 4) >> 3;
+                if (magnitude < threshold) high = middle;
+                else low = middle + 1;
+            }
+            return (byte)(low ^ (sample >= 0 ? 0xFF : 0x7F));
+        }
+
+        private static int MulawMagnitude(int code) => (((code & 15) * 8 + 132) << (code >> 4)) - 132;
+
+        private static short[] DecodeSamples(ReadOnlySpan<byte> block)
+        {
             if (!HasValidHeader(block)) throw new ArgumentException("Invalid mono IMA block");
             int predictor = BinaryPrimitives.ReadInt16LittleEndian(block);
             int index = block[2];
-            var samples = new byte[1 + (block.Length - 4) * 2];
-            samples[0] = EncodeAlaw(predictor);
+            var samples = new short[1 + (block.Length - 4) * 2];
+            samples[0] = (short)predictor;
             int output = 1;
             for (int i = 4; i < block.Length; i++)
             {
@@ -37,13 +108,13 @@ namespace V380Decoder.src
             return samples;
         }
 
-        private static byte DecodeNibble(int nibble, ref int predictor, ref int index)
+        private static short DecodeNibble(int nibble, ref int predictor, ref int index)
         {
             int step = Steps[index];
             int delta = ((2 * (nibble & 7) + 1) * step) >> 3;
             predictor = Math.Clamp(predictor + ((nibble & 8) != 0 ? -delta : delta), -32768, 32767);
             index = Math.Clamp(index + IndexChanges[nibble & 7], 0, 88);
-            return EncodeAlaw(predictor);
+            return (short)predictor;
         }
 
         internal static byte EncodeAlaw(int sample)

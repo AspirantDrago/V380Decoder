@@ -372,20 +372,22 @@ namespace V380Decoder.src
             }
         }
 
-        // ── RTP audio push  (PCMA raw samples) ──────────────────
+        // ── RTP audio push (negotiated 8 kHz mono samples) ──────
         public void PushAudio(FrameData f)
         {
             if (!playing || !audioSetup) return;
 
             // Use synthetic RTP timestamps to prevent DTS discontinuities
             // 160 samples per chunk at 8 kHz = 20 ms of audio per RTP packet
-            const int CHUNK = 160;
+            int bytesPerSample = RtspAudio.BytesPerSample(server.AudioCodec);
+            if (f.Payload == null || f.Payload.Length % bytesPerSample != 0) return;
+            int CHUNK = 160 * bytesPerSample;
             for (int off = 0; off < f.Payload.Length; off += CHUNK)
             {
                 int len = Math.Min(CHUNK, f.Payload.Length - off);
-                SendRtp(audioCh, 8, audioSeq++, audioRtpClock, audioSsrc,
+                SendRtp(audioCh, RtspAudio.PayloadType(server.AudioCodec), audioSeq++, audioRtpClock, audioSsrc,
                         f.Payload, off, len, marker: false);
-                audioRtpClock += (uint)len;
+                audioRtpClock += (uint)(len / bytesPerSample);
             }
         }
 

@@ -26,7 +26,7 @@ namespace V380Decoder.src
           return OnvifSoap.Fault("NotAuthorized", error);
         }
       }
-      string media = OnvifMedia.Handle(request, ctx, camera?.StreamInfo ?? new VideoStreamInfo(VideoCodec.H264, 1280, 720, 12), rtspPort);
+      string media = OnvifMedia.Handle(request, ctx, camera?.StreamInfo ?? new VideoStreamInfo(VideoCodec.H264, 1280, 720, 12), rtspPort, camera?.StreamAudioCodec ?? RtspAudioCodec.Pcma);
       if (media != null)
       {
         if (XDocument.Parse(media).Descendants().Any(e => e.Name.LocalName == "Fault")) ctx.Response.StatusCode = 400;
@@ -425,3 +425,4 @@ namespace V380Decoder.src
     }
   }
 }
+

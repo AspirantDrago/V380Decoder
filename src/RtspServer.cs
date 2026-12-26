@@ -30,12 +30,16 @@ namespace V380Decoder.src
         private VideoStreamInfo videoInfo = new(VideoCodec.H264, 1280, 720, 12, false);
         internal int BoundPort => ((IPEndPoint)listener.LocalEndpoint).Port;
 
-        public RtspServer(int port, bool secure, string username, string password)
+        public RtspAudioCodec AudioCodec { get; }
+
+        public RtspServer(int port, bool secure, string username, string password, RtspAudioCodec audioCodec = RtspAudioCodec.Pcma)
         {
             this.port = port;
             this.username = username;
             this.password = password;
             this.secure = secure;
+            _ = RtspAudio.PayloadType(audioCodec);
+            AudioCodec = audioCodec;
         }
 
         public bool IsSecure => secure;
@@ -155,7 +159,7 @@ namespace V380Decoder.src
                 if (compatibility == null || compatibility.Completion.IsCompleted)
                 {
                     StopCompatibility();
-                    compatibilitySdp = new RtspServer(0, false, "", "");
+                    compatibilitySdp = new RtspServer(0, false, "", "", AudioCodec);
                     var cache = compatibilitySdp;
                     compatibility = new H264CompatibilityStream(info, frame =>
                     {
@@ -250,8 +254,8 @@ namespace V380Decoder.src
                 "a=recvonly\r\na=control:*\r\n" +
                 videoDescription +
                 "a=control:trackID=0\r\n" +
-                "m=audio 0 RTP/AVP 8\r\n" +
-                "a=rtpmap:8 PCMA/8000/1\r\n" +
+                $"m=audio 0 RTP/AVP {RtspAudio.PayloadType(AudioCodec)}\r\n" +
+                $"a=rtpmap:{RtspAudio.PayloadType(AudioCodec)} {RtspAudio.EncodingName(AudioCodec)}/8000/1\r\n" +
                 "a=control:trackID=1\r\n";
         }
 

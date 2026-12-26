@@ -42,7 +42,7 @@ The decoder requires two distinct, consecutive, unambiguous frames with the
 same layout; duplicate identities do not confirm a format. Invalid blocks,
 ambiguous plaintext/ciphertext, fragment discontinuities and reconnects
 reset detection. Unsupported data is muted, with a rate-limited diagnostic.
-Audio frames are limited to 64 KiB of media plus the transport header.
+Audio frames are limited to 256 KiB of media plus the transport header.
 Video-only output skips audio processing. RTSP sends audio only when its
 track has been set up by the client.
 

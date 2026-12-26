@@ -77,6 +77,101 @@ public class VideoPayloadDecoderTests
         Assert.Equal(VideoDecryptMode.None, decoder.SelectedMode);
     }
 
+    [Theory]
+    [InlineData((int)VideoDecryptMode.None, 16, 3, 8)]
+    [InlineData((int)VideoDecryptMode.None, 20, 4, 8)]
+    [InlineData((int)VideoDecryptMode.None, 16, 4, 1)]
+    [InlineData((int)VideoDecryptMode.Selective64Of80, 16, 4, 8)]
+    [InlineData((int)VideoDecryptMode.Selective64Of80, 20, 3, 8)]
+    [InlineData((int)VideoDecryptMode.FullBlocks, 16, 4, 8)]
+    public void PreservesPaddedH264InterFramesDuringDetectionAndAfterSelection(
+        int encryptionModeValue, int headerSize, int startCodeSize, int padding)
+    {
+        var encryptionMode = (VideoDecryptMode)encryptionModeValue;
+        byte[] key = Enumerable.Range(1, 16).Select(i => (byte)i).ToArray();
+        byte[] nal = Enumerable.Repeat((byte)0x55, 96).ToArray();
+        nal[0] = 0x41; // H.264 non-IDR slice (NAL type 1).
+        byte[] expected = [0, 0, 0, 1, ..nal];
+
+        byte[] padded = new byte[padding + startCodeSize + nal.Length];
+        padded[padding + startCodeSize - 1] = 1;
+        Array.Copy(nal, 0, padded, padded.Length - nal.Length, nal.Length);
+        bool encrypted = encryptionMode != VideoDecryptMode.None;
+        byte[] media = encrypted ? Encrypt(padded, key, encryptionMode) : padded;
+        byte[] frame = new byte[headerSize + media.Length];
+        Array.Copy(media, 0, frame, headerSize, media.Length);
+
+        var decoder = new VideoPayloadDecoder(key);
+        decoder.Reset(encryptionMode switch
+        {
+            VideoDecryptMode.Selective64Of80 => (ushort)20,
+            VideoDecryptMode.FullBlocks => (ushort)21,
+            _ => (ushort)0
+        });
+
+        Assert.True(decoder.TryDecode(frame, VideoCodec.H264, encrypted,
+            out var first, out _));
+        Assert.Equal(expected, first);
+        Assert.Equal(encryptionMode, decoder.SelectedMode);
+
+        // A subsequent frame travels through the cached-candidate fast path.
+        Assert.True(decoder.TryDecode(frame, VideoCodec.H264, encrypted,
+            out var second, out bool selectionChanged));
+        Assert.Equal(expected, second);
+        Assert.False(selectionChanged);
+    }
+
+    [Theory]
+    [InlineData(VideoCodec.H264, 0x60, 0x55)] // Invalid H.264 NAL type 0.
+    [InlineData(VideoCodec.H265, 0x26, 0x00)] // Invalid HEVC temporal_id_plus1.
+    public void RejectsPaddedInvalidNalUnitsDuringDetectionAndAfterSelection(
+        VideoCodec codec, int nalHeader0, int nalHeader1)
+    {
+        var decoder = new VideoPayloadDecoder(new byte[16]);
+        decoder.Reset(0);
+        // Both candidate header sizes leave padding before the invalid NAL.
+        byte[] invalid = new byte[16 + 8 + 4 + 4];
+        invalid[16 + 8 + 3] = 1;
+        invalid[16 + 8 + 4] = (byte)nalHeader0;
+        invalid[16 + 8 + 5] = (byte)nalHeader1;
+        invalid[^2] = 0x55;
+        invalid[^1] = 0x55;
+
+        Assert.False(decoder.TryDecode(invalid, codec, false, out var first, out _));
+        Assert.Empty(first);
+        Assert.Equal(int.MinValue, decoder.LastScore);
+
+        byte[] valid = codec == VideoCodec.H264
+            ? [0, 0, 0, 1, 0x65, 0x88, 0x84, 0x55]
+            : BuildHevcAccessUnit();
+        byte[] frame = new byte[16 + valid.Length];
+        Array.Copy(valid, 0, frame, 16, valid.Length);
+        Assert.True(decoder.TryDecode(frame, codec, false, out _, out _));
+
+        Assert.False(decoder.TryDecode(invalid, codec, false, out var second, out _));
+        Assert.Empty(second);
+        Assert.Equal(int.MinValue, decoder.LastScore);
+    }
+
+    [Theory]
+    [InlineData(VideoCodec.H264, 24, 0x41, 0x55)]
+    [InlineData(VideoCodec.H265, 8, 0x02, 0x01)]
+    public void KeepsExistingConfidenceRequirementOutsideLegacyH264PaddingWindow(
+        VideoCodec codec, int padding, int nalHeader0, int nalHeader1)
+    {
+        var decoder = new VideoPayloadDecoder(new byte[16]);
+        decoder.Reset(0);
+        byte[] frame = new byte[16 + padding + 4 + 4];
+        frame[16 + padding + 3] = 1;
+        frame[16 + padding + 4] = (byte)nalHeader0;
+        frame[16 + padding + 5] = (byte)nalHeader1;
+        frame[^2] = 0x55;
+        frame[^1] = 0x55;
+
+        Assert.False(decoder.TryDecode(frame, codec, false, out var payload, out _));
+        Assert.Empty(payload);
+    }
+
     [Fact]
     public void RejectsPayloadWithoutAnnexBUnits()
     {

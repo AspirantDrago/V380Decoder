@@ -15,7 +15,8 @@ namespace V380Decoder.src
       var request = new OnvifSoap(body);
       action = request.Action;
       var clock = ctx.Items[OnvifClock.ContextKey] as OnvifClock ?? new OnvifClock();
-      bool anonymous = action is "GetSystemDateAndTime" or "GetCapabilities" or "GetScopes";
+      // The parsed SOAP operation is the single source of truth for dispatch and authentication (#25).
+      bool anonymous = request.IsAnonymousDiscovery;
       if (secure && (request.UsernameToken != null || (!anonymous && !transportAuthenticated)))
       {
         string error = request.ValidateUsernameToken(username, password, clock.UtcNow);

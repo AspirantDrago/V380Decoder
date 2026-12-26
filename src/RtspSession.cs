@@ -62,7 +62,7 @@ namespace V380Decoder.src
         // Consume complete RTSP messages and client RTCP interleaved frames.
         void ReadLoop()
         {
-            var pending = new List<byte>();
+            var pending = new List<byte>(8192);
             var buffer = new byte[4096];
             try
             {
@@ -84,11 +84,22 @@ namespace V380Decoder.src
                         int end = -1;
                         for (int i = 0; i + 3 < pending.Count; i++)
                             if (pending[i] == 13 && pending[i + 1] == 10 && pending[i + 2] == 13 && pending[i + 3] == 10) { end = i + 4; break; }
-                        if (end < 0) { if (pending.Count > 65536) throw new IOException("RTSP header too large"); break; }
+                        const int maxMessagePart = 64 * 1024;
+                        if (end < 0)
+                        {
+                            if (pending.Count > maxMessagePart) throw new IOException("RTSP header too large");
+                            break;
+                        }
+                        if (end > maxMessagePart) throw new IOException("RTSP header too large");
                         string header = Encoding.ASCII.GetString(pending.GetRange(0, end).ToArray());
-                        string contentLength = header.Split("\r\n").FirstOrDefault(l => l.StartsWith("Content-Length:", StringComparison.OrdinalIgnoreCase));
-                        int bodyLength = contentLength == null ? 0 : int.Parse(contentLength.Split(':', 2)[1].Trim());
-                        if (bodyLength < 0 || bodyLength > 65536) throw new IOException("Invalid RTSP body length");
+                        var contentLengths = header.Split("\r\n").Skip(1)
+                            .Where(l => l.Split(':', 2)[0].Trim().Equals("Content-Length", StringComparison.OrdinalIgnoreCase)).ToArray();
+                        int bodyLength = 0;
+                        if (contentLengths.Length > 1 || (contentLengths.Length == 1 &&
+                            (!int.TryParse(contentLengths[0].Split(':', 2).ElementAtOrDefault(1)?.Trim(),
+                                System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out bodyLength) ||
+                                bodyLength < 0 || bodyLength > maxMessagePart)))
+                            throw new IOException("Invalid RTSP body length");
                         if (pending.Count < end + bodyLength) break;
                         pending.RemoveRange(0, end + bodyLength);
                         HandleRequest(header);
@@ -132,15 +143,6 @@ namespace V380Decoder.src
                                   ?.Split(':', 2)[1].Trim() ?? "0";
             string transport = lines.FirstOrDefault(l => l.StartsWith("Transport:", StringComparison.OrdinalIgnoreCase)) ?? "";
             string authHeader = lines.FirstOrDefault(l => l.StartsWith("Authorization:", StringComparison.OrdinalIgnoreCase)) ?? "";
-            if (method is "DESCRIBE" or "SETUP")
-            {
-                bool compatible = Uri.TryCreate(url, UriKind.Absolute, out var target) &&
-                    target.AbsolutePath.Split('/').Contains("h264");
-                if ((videoSetup || audioSetup) && CompatibilityVideo != compatible)
-                { Send($"RTSP/1.0 459 Aggregate Operation Not Allowed\r\nCSeq: {cseq}\r\n\r\n"); return; }
-                CompatibilityVideo = compatible;
-            }
-
             // Check authentication for methods other than OPTIONS (if secure)
             if (secure && method != "OPTIONS" && !authenticated)
             {
@@ -154,10 +156,19 @@ namespace V380Decoder.src
                 authenticated = true;
             }
 
+            if (method is "DESCRIBE" or "SETUP")
+            {
+                bool compatible = Uri.TryCreate(url, UriKind.Absolute, out var target) &&
+                    target.AbsolutePath.Split('/').Contains("h264");
+                if ((videoSetup || audioSetup) && CompatibilityVideo != compatible)
+                { Send($"RTSP/1.0 459 Aggregate Operation Not Allowed\r\nCSeq: {cseq}\r\n\r\n"); return; }
+                CompatibilityVideo = compatible;
+            }
+
             switch (method)
             {
                 case "OPTIONS":
-                    Reply(cseq, "Public: OPTIONS,DESCRIBE,SETUP,PLAY,GET_PARAMETER,TEARDOWN");
+                    Reply(cseq, "Public: OPTIONS,DESCRIBE,SETUP,PLAY,TEARDOWN,GET_PARAMETER,SET_PARAMETER");
                     break;
 
                 case "DESCRIBE":
@@ -220,6 +231,7 @@ namespace V380Decoder.src
                     break;
 
                 case "GET_PARAMETER":
+                case "SET_PARAMETER": // NVR keep-alive support from #25.
                     Reply(cseq, "Session: 1");
                     break;
 

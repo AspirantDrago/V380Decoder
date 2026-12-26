@@ -61,6 +61,22 @@ public class OnvifCompatibilityTests
     }
 
     [Fact]
+    public void DiscoveryExemptionRequiresDeviceNamespace()
+    {
+        Assert.True(new OnvifSoap(Soap("GetCapabilities", OnvifSoap.Device)).IsAnonymousDiscovery);
+        Assert.False(new OnvifSoap(Soap("GetCapabilities", OnvifSoap.Media1)).IsAnonymousDiscovery);
+        Assert.False(new OnvifSoap(Soap("GetProfiles", OnvifSoap.Media1)).IsAnonymousDiscovery);
+    }
+
+    [Fact]
+    public void DuplicateSoapBodyIsRejected()
+    {
+        var doc = XDocument.Parse(Soap("GetCapabilities", OnvifSoap.Device));
+        doc.Root.Add(new XElement(doc.Root.Element((XNamespace)OnvifSoap.Soap12 + "Body")));
+        Assert.Throws<System.Xml.XmlException>(() => new OnvifSoap(doc.ToString()));
+    }
+
+    [Fact]
     public void DigestBindsPasswordMethodTargetAndServerNonce()
     {
         var auth = new DigestAuthentication();

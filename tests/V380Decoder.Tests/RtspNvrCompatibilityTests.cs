@@ -8,6 +8,30 @@ namespace V380Decoder.Tests;
 
 public class RtspNvrCompatibilityTests
 {
+    [Theory]
+    [InlineData("Content-Length: -1")]
+    [InlineData("Content-Length: 65537")]
+    [InlineData("Content-Length: 0\r\nContent-Length: 1")]
+    public async Task InvalidContentLengthClosesSession(string header)
+    {
+        using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        using var listener = new TcpListener(IPAddress.Loopback, 0);
+        listener.Start();
+        using var receiver = new TcpClient();
+        await receiver.ConnectAsync((IPEndPoint)listener.LocalEndpoint, limit.Token);
+        using var sender = await listener.AcceptTcpClientAsync(limit.Token);
+        var server = new RtspServer(0, false, "", "");
+        var session = new RtspSession(1, sender, server);
+        session.Start();
+        try
+        {
+            var stream = receiver.GetStream();
+            await stream.WriteAsync(Encoding.ASCII.GetBytes($"SET_PARAMETER rtsp://localhost/live RTSP/1.0\r\nCSeq: 1\r\n{header}\r\n\r\n"), limit.Token);
+            Assert.Equal(0, await stream.ReadAsync(new byte[1], limit.Token));
+        }
+        finally { session.Close(); server.Dispose(); }
+    }
+
     [Fact]
     public async Task DigestAuthenticationAndKeepaliveSurviveClientRtcpAndRequestBodies()
     {

@@ -57,7 +57,6 @@ namespace V380Decoder.src
         public void Start()
         {
             string ipAddress = NetworkHelper.GetLocalIPAddress();
-            string basicAuth = string.Empty;
             var builder = WebApplication.CreateBuilder();
             builder.WebHost.UseUrls($"http://*:{httpPort}");
 
@@ -72,7 +71,6 @@ namespace V380Decoder.src
             RouteGroupBuilder api = app.MapGroup("/");
             if (secure)
             {
-                basicAuth = $"{username}:{password}@";
                 api.AddEndpointFilter(async (context, next) =>
                 {
                     var http = context.HttpContext;
@@ -93,7 +91,7 @@ namespace V380Decoder.src
                 });
             }
 
-            Console.Error.WriteLine($"[SNAPSHOT] http://{basicAuth}{ipAddress}:{httpPort}/snapshot");
+            Console.Error.WriteLine($"[SNAPSHOT] http://{ipAddress}:{httpPort}/snapshot");
             api.MapGet("/snapshot", async (HttpContext ctx) =>
             {
                 var jpeg = await client.snapshotManager.GetSnapshotAsync(timeoutMs: 5000);
@@ -107,7 +105,7 @@ namespace V380Decoder.src
 
             if (enableMjpeg)
             {
-                Console.Error.WriteLine($"[MJPEG] http://{basicAuth}{ipAddress}:{httpPort}/mjpeg");
+                Console.Error.WriteLine($"[MJPEG] http://{ipAddress}:{httpPort}/mjpeg");
                 api.MapGet("/mjpeg", async (HttpContext ctx, CancellationToken ct) =>
                 {
                     const string boundary = "mjpegframe";
@@ -141,8 +139,8 @@ namespace V380Decoder.src
 
             if (enableApi)
             {
-                Console.Error.WriteLine($"[WEB] http://{basicAuth}{ipAddress}:{httpPort}");
-                Console.Error.WriteLine($"[API] http://{basicAuth}{ipAddress}:{httpPort}/api/");
+                Console.Error.WriteLine($"[WEB] http://{ipAddress}:{httpPort}");
+                Console.Error.WriteLine($"[API] http://{ipAddress}:{httpPort}/api/");
 
                 api.MapGet("/", () => Results.Content(WebPage.GetHtml(enableMjpeg), "text/html"));
 
@@ -218,7 +216,7 @@ namespace V380Decoder.src
             if (advertisedRtspUrl != null) ctx.Items[OnvifEndpoints.RtspKey] = advertisedRtspUrl;
             bool transportAuthenticated = false;
             string authorization = ctx.Request.Headers.Authorization.ToString();
-            bool anonymous = request.Action is "GetSystemDateAndTime" or "GetCapabilities" or "GetScopes";
+            bool anonymous = request.IsAnonymousDiscovery;
             if (secure && (authorization != "" || (!anonymous && request.UsernameToken == null)))
             {
                 string target = ctx.Features.Get<IHttpRequestFeature>()?.RawTarget;

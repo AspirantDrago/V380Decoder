@@ -11,6 +11,7 @@ internal sealed class OnvifSoap
     internal const string Soap12 = "http://www.w3.org/2003/05/soap-envelope";
     internal const string Soap11 = "http://schemas.xmlsoap.org/soap/envelope/";
     internal const string Schema = "http://www.onvif.org/ver10/schema";
+    internal const string Device = "http://www.onvif.org/ver10/device/wsdl";
     internal const string Media1 = "http://www.onvif.org/ver10/media/wsdl";
     internal const string Media2 = "http://www.onvif.org/ver20/media/wsdl";
     internal const string Wsse = "http://docs.oasis-open.org/wss/2004/01/oasis-200401-wss-wssecurity-secext-1.0.xsd";
@@ -19,6 +20,8 @@ internal sealed class OnvifSoap
     public XElement Operation { get; }
     public string Action => Operation.Name.LocalName;
     public string Namespace => Operation.Name.NamespaceName;
+    public bool IsAnonymousDiscovery => Namespace == Device &&
+        Action is "GetSystemDateAndTime" or "GetCapabilities" or "GetScopes";
     public XNamespace EnvelopeNamespace { get; }
     public XElement Header => Document.Root.Element(EnvelopeNamespace + "Header");
     public XElement UsernameToken => Header?.Element((XNamespace)Wsse + "Security")?.Element((XNamespace)Wsse + "UsernameToken");
@@ -31,7 +34,10 @@ internal sealed class OnvifSoap
         EnvelopeNamespace = Document.Root?.Name.Namespace ?? XNamespace.None;
         if (Document.Root?.Name.LocalName != "Envelope" || (EnvelopeNamespace != Soap11 && EnvelopeNamespace != Soap12))
             throw new XmlException("Expected SOAP Envelope");
-        var operations = Document.Root.Element(EnvelopeNamespace + "Body")?.Elements().ToArray();
+        var bodies = Document.Root.Elements(EnvelopeNamespace + "Body").ToArray();
+        if (bodies.Length != 1 || Document.Root.Elements(EnvelopeNamespace + "Header").Skip(1).Any())
+            throw new XmlException("Expected one SOAP Body and at most one Header");
+        var operations = bodies[0].Elements().ToArray();
         if (operations?.Length != 1) throw new XmlException("Expected one SOAP operation");
         Operation = operations[0];
     }

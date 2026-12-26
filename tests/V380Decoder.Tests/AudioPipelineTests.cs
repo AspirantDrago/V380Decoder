@@ -12,6 +12,7 @@ public class AudioPipelineTests
     [Theory]
     [InlineData("pcma", AudioOutputFormat.Pcma)]
     [InlineData("PCM", AudioOutputFormat.Pcm)]
+    [InlineData("PCMU", AudioOutputFormat.Pcmu)]
     [InlineData("native", AudioOutputFormat.Native)]
     public void ParsesAudioFormat(string value, AudioOutputFormat expected)
         => Assert.Equal(expected, AudioOutput.Parse(value));
@@ -26,6 +27,7 @@ public class AudioPipelineTests
     [Theory]
     [InlineData(AudioOutputFormat.Pcma)]
     [InlineData(AudioOutputFormat.Pcm)]
+    [InlineData(AudioOutputFormat.Pcmu)]
     [InlineData(AudioOutputFormat.Native)]
     public void StdoutAudioWritesRequestedFormat(AudioOutputFormat format)
     {
@@ -39,6 +41,7 @@ public class AudioPipelineTests
         byte[] expected = format switch
         {
             AudioOutputFormat.Pcm => ImaAdpcm.DecodeToPcm(block),
+            AudioOutputFormat.Pcmu => ImaAdpcm.DecodeToMulaw(block),
             AudioOutputFormat.Native => block,
             _ => ImaAdpcm.DecodeToAlaw(block)
         };
@@ -50,6 +53,7 @@ public class AudioPipelineTests
         {
             AudioOutputFormat.Native => [],
             AudioOutputFormat.Pcm => ImaAdpcm.DecodeAlawToPcm(legacy.AsSpan(16)),
+            AudioOutputFormat.Pcmu => ImaAdpcm.DecodeAlawToMulaw(legacy.AsSpan(16)),
             _ => legacy[16..]
         };
         Assert.Equal(expected.Concat(tail).ToArray(), stdout.ToArray());
@@ -73,18 +77,15 @@ public class AudioPipelineTests
     }
 
     [Theory]
-    [InlineData("pcma", RtspAudioCodec.Pcma)]
-    [InlineData("PCMU", RtspAudioCodec.Pcmu)]
-    [InlineData("l16", RtspAudioCodec.L16)]
-    public void ParsesRtspAudioCodec(string value, RtspAudioCodec codec) =>
-        Assert.Equal(codec, RtspAudio.Parse(value));
+    [InlineData(AudioOutputFormat.Pcma, RtspAudioCodec.Pcma)]
+    [InlineData(AudioOutputFormat.Pcmu, RtspAudioCodec.Pcmu)]
+    [InlineData(AudioOutputFormat.Pcm, RtspAudioCodec.L16)]
+    public void AudioFormatMapsToRtspEncoding(AudioOutputFormat format, RtspAudioCodec codec) =>
+        Assert.Equal(codec, RtspAudio.FromOutputFormat(format));
 
-    [Theory]
-    [InlineData("native")]
-    [InlineData("aac")]
-    [InlineData("")]
-    public void RejectsUnknownRtspCodec(string value) =>
-        Assert.Throws<ArgumentException>(() => RtspAudio.Parse(value));
+    [Fact]
+    public void NativeOutputIsNotAnRtpEncoding() =>
+        Assert.Throws<ArgumentException>(() => RtspAudio.FromOutputFormat(AudioOutputFormat.Native));
 
     [Fact]
     public void OnvifRejectsL16ButAllowsBothG711Encodings()

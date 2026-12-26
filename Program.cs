@@ -32,7 +32,7 @@ if (args.Length > 0)
     try
     {
         audioFormat = AudioOutput.Parse(ArgParser.GetArg(args, "--audio-format", "pcma"));
-        rtspAudioCodec = RtspAudio.Parse(ArgParser.GetArg(args, "--rtsp-audio-codec", "pcma"));
+        rtspAudioCodec = output is "audio" or "video" ? RtspAudioCodec.Pcma : RtspAudio.FromOutputFormat(audioFormat);
         RtspAudio.ValidateOnvif(rtspAudioCodec, enableOnvif && output != "audio" && output != "video");
     }
     catch (ArgumentException ex)
@@ -217,9 +217,9 @@ OUTPUT OPTIONS:
                          audio - Raw G.711 audio to stdout (pipe to ffplay)
                          rtsp  - RTSP stream server (default)
 
-  --audio-format <type>  Stdout audio format: pcma (default), pcm (signed 16-bit LE),
-                         or native (decrypted PCMA or validated IMA blocks).
-                         Applies only to --output audio; RTSP remains PCMA.
+  --audio-format <type>  Audio format: pcma (default), pcmu, pcm (16-bit PCM),
+                         or native (raw decrypted audio; --output audio only).
+                         PCM RTSP uses L16 and requires ONVIF disabled.
 
   --rtsp-port <number>   RTSP server port when output=rtsp (default: 8554)
                          Example: --rtsp-port 8554
@@ -231,7 +231,6 @@ SERVER OPTIONS:
   --http-port <number>   Web API server port (default: 8080)
                          Example: --http-port 8080
   
-  --rtsp-audio-codec <type>  RTSP: pcma (default), pcmu, or l16 (standalone RTSP only)
   --enable-onvif         Enable ONVIF server (experimental) (default: false)
                          Works only with --output rtsp
                          Tested with Onvif Device Manager (ODM)

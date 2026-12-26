@@ -59,13 +59,16 @@ Audio frames are limited to 64 KiB of media plus the transport header.
 Video-only output skips audio processing. RTSP sends audio only when its
 track has been set up by the client.
 
-`--output audio` writes raw bytes to stdout; `--audio-format` selects:
+Select the encoding once with `--audio-format pcma|pcmu|pcm|native`.
+The active output mode determines its representation; all normalized formats
+are 8 kHz mono.
 
-| Format | Output |
-|---|---|
-| `pcma` (default) | G.711 A-law, 8000 Hz, mono, for both recognized codecs |
-| `pcm` | Signed 16-bit little-endian PCM, 8000 Hz, mono |
-| `native` | Decrypted PCMA bytes for 0x1A or validated raw 256-byte IMA blocks for 0x16 |
+| Format | `--output audio` (raw stdout) | `--output rtsp` (SDP/RTP) |
+|---|---|---|
+| `pcma` (default) | G.711 A-law | PCMA, PT 8, 64 kbit/s |
+| `pcmu` | G.711 μ-law | PCMU, PT 0, 64 kbit/s |
+| `pcm` | Signed 16-bit little-endian PCM | L16 (signed 16-bit big-endian), PT 98, 128 kbit/s |
+| `native` | Decrypted PCMA for 0x1A or validated raw 256-byte IMA blocks for 0x16 | Not supported |
 
 For example, pipe PCM to `ffplay -f s16le -ar 8000 -ac 1 -i pipe:0`.
 Native output has no container header or codec signaling; inspect the
@@ -73,16 +76,10 @@ startup audio diagnostic and use a decoder appropriate to the format.
 If the camera changes codec, native output refuses to mix codecs in
 the same stdout stream. The default PCMA normalizes both codecs; callers
 that previously consumed raw 0x16 data can explicitly select native.
-The stdout option does not change RTSP. Select the RTP audio encoding independently with
-`--rtsp-audio-codec pcma|pcmu|l16` (8 kHz mono):
-- `pcma` (default): G.711 A-law, RTP payload type 8, 64 kbit/s.
-- `pcmu`: G.711 μ-law, RTP payload type 0, 64 kbit/s.
-- `l16`: signed 16-bit big-endian PCM, dynamic RTP payload type 98, 128 kbit/s;
-  standalone RTSP only (cannot be combined with ONVIF).
-
-PCMA and PCMU are announced as G711 in ONVIF Media1; SDP distinguishes them.
-Legacy PCMA audio is passed through for PCMA and converted for PCMU or L16.
-The camera's native IMA WAV blocks are not RTP DVI4 packets.
+ONVIF Media1 announces PCMA and PCMU as G711; SDP distinguishes them.
+PCM/L16 is supported for standalone RTSP, not ONVIF; enabling ONVIF
+with PCM RTSP is rejected. Legacy PCMA audio passes through in PCMA mode
+and is converted for PCMU or PCM. Native IMA WAV blocks are not RTP DVI4 packets.
 
 RTP timestamps advance by the number of transmitted samples, not unreliable
 camera timestamps. Dropped audio is not reconstructed; synchronization
@@ -119,8 +116,7 @@ camera format, so logs from additional models are welcome.
 | `--port` | `8800` | No | Camera port |
 | `--source` | `lan` | No | Connection source: `lan` or `cloud` |
 | `--output` | `rtsp` | No | Output mode: `video`, `audio`, or `rtsp` |
-| `--audio-format` | `pcma` | No | Stdout audio: `pcma`, `pcm`, or `native` |
-| `--rtsp-audio-codec` | `pcma` | No | RTSP audio: `pcma`, `pcmu`, or `l16` (standalone RTSP only) |
+| `--audio-format` | `pcma` | No | Audio encoding: `pcma`, `pcmu`, `pcm`, or `native` (stdout only); PCM RTSP requires ONVIF disabled |
 | `--enable-onvif` | `false` | No | Enable ONVIF server (requires `output=rtsp`) |
 | `--enable-api` | `false` | No | Enable Web UI and REST API |
 | `--enable-mjpeg` | `false` | No | Enable Mjpeg stream |

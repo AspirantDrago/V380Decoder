@@ -25,7 +25,7 @@ public class NvrCompatibilityRegressionTests
         string request = Envelope(soap, $"<trt:{operation}><trt:ProfileToken>Profile_1</trt:ProfileToken></trt:{operation}>");
         XElement response = Invoke(operation, request);
         Assert.Equal(operation + "Response", response.Name.LocalName);
-        Assert.Equal(uri, Assert.Single(response.Descendants().Where(x => x.Name.LocalName == "Uri")).Value);
+        Assert.Equal(uri, Assert.Single(response.Descendants(), x => x.Name.LocalName == "Uri").Value);
     }
 
     [Fact]
@@ -93,7 +93,7 @@ public class NvrCompatibilityRegressionTests
         // All operations exercised here are independent of a physical camera.
         string response = OnvifHandler.Handle(action, xml, ctx, null, 8080, 8554, secure, User, Password);
         var document = XDocument.Parse(response);
-        XElement body = Assert.Single(document.Root.Elements().Where(x => x.Name.LocalName == "Body"));
+        XElement body = Assert.Single(document.Root.Elements(), x => x.Name.LocalName == "Body");
         return Assert.Single(body.Elements());
     }
 

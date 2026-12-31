@@ -12,7 +12,8 @@ internal sealed class RtspCameraClock
     private const long MaxTrackGap = 1000 * Ms;
     private const long MaxRateError = 200 * Ms; // initial source/receipt clock validation
     private const long MaxAudioCadenceWindowError = 400 * Ms; // rolling decoded duration vs. source clock
-    private const long MaxAudioDriftError = 200 * Ms; // cumulative deficit and surplus credit cap
+    private const long MaxAudioDriftError = 250 * Ms; // cumulative deficit
+    private const long MaxAudioDriftCredit = 200 * Ms; // cumulative surplus cap, independent of deficit limit
     private const long MaxInitialSkew = 150 * Ms;
     private const long MaxBehind = 500 * Ms;
     private const long MaxAhead = 100 * Ms;
@@ -33,7 +34,7 @@ internal sealed class RtspCameraClock
 
     private Track video, audio;
     private readonly RtspAudioClockHistory audioHistory = new();
-    private readonly RtspAudioCadenceWindow audioCadence = new(MaxAudioDriftError);
+    private readonly RtspAudioCadenceWindow audioCadence = new(MaxAudioDriftCredit);
     private ulong origin;
     private long offset;
     internal bool Active { get; private set; }

@@ -155,11 +155,10 @@ over the most recent 64 measured intervals, retaining signed time surplus
 only until it leaves the window. A separate cumulative signed balance,
 with surplus capped at 200 ms, detects small sustained deficits that could
 otherwise be hidden by a short window. A positive deficit above 400 ms
-in the rolling window or above 200 ms in the cumulative balance rejects the
-clock; genuine gaps remain supported. The surplus cap remains 200 ms.
-With these values, a rolling deficit above 400 ms necessarily also exceeds
-the drift bound, since the drift balance can start the window no lower than
--200 ms. The rolling guard and its diagnostics are retained independently.
+in the rolling window or above 250 ms in the cumulative balance rejects the
+clock; genuine gaps remain supported. The surplus cap remains independently
+limited to 200 ms. The rolling and cumulative guards are both enforced:
+either can reject the clock while the other is within its limit.
 An incomplete startup window can recover from a burst, but the limit is
 enforced once the window is full,
 before the clock can be confirmed, and throughout active timing.
@@ -180,7 +179,7 @@ elapsed time); `audio_lead_before_ms` is the previous rolling balance.
 For every `AudioCadence` failure, `cadence_scope=window|drift|both` identifies
 which bound was exceeded, and `window_balance_ms`, `drift_before_ms`, and
 `drift_after_ms` show both balances. `window_limit_ms=400` and
-`drift_limit_ms=200` report the separate limits.
+`drift_limit_ms=250` report the separate limits.
 When only the cumulative guard fails, `observed_ms` and `limit_ms` refer to
 the cumulative balance and its limit; otherwise they refer to the rolling
 window and its limit.

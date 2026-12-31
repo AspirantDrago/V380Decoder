@@ -62,21 +62,24 @@ internal sealed class RtspCameraClock
     internal long Map(bool isVideo, ulong? sourceMs, long receipt, uint audioSamples = 0)
     {
         if (isVideo || audioSamples == 0)
-            return MapCore(isVideo, sourceMs, receipt, audioSamples, out _);
+            return MapCore(isVideo, sourceMs, receipt, audioSamples, out _, out _);
 
         long leadBefore = audioCadence.BalanceTicks;
+        long driftBefore = audioCadence.SustainedBalanceTicks;
         bool wasActive = Active;
-        long mapped = MapCore(false, sourceMs, receipt, audioSamples, out long? leadAfter);
+        long mapped = MapCore(false, sourceMs, receipt, audioSamples,
+            out long? leadAfter, out long? driftAfter);
         audioHistory.Add(sourceMs, receipt, audioSamples, AudioDurationTicks(audioSamples),
-            leadBefore, leadAfter, wasActive, LastRejection.Reason);
+            leadBefore, leadAfter, wasActive, LastRejection.Reason, driftBefore, driftAfter);
         return mapped;
     }
 
     internal string DescribeAudioHistory() => audioHistory.Count == 0 ? null : audioHistory.Describe();
 
-    private long MapCore(bool isVideo, ulong? sourceMs, long receipt, uint audioSamples, out long? leadAfter)
+    private long MapCore(bool isVideo, ulong? sourceMs, long receipt, uint audioSamples,
+        out long? leadAfter, out long? driftAfter)
     {
-        leadAfter = null;
+        leadAfter = driftAfter = null;
         // Missing/unsupported timestamps invalidate both tracks. Never use
         // a clock that is confirmed by only one track for A/V synchronization.
         LastRejection = default;
@@ -112,7 +115,8 @@ internal sealed class RtspCameraClock
                 // cadence for the rejected source timestamp.
                 CameraClockAudioDiagnostic? audioDiagnostic = !isVideo && audioSamples != 0
                     ? new CameraClockAudioDiagnostic(audioSamples, AudioDurationTicks(audioSamples),
-                        delta, receipt - current.LastReceipt, audioCadence.BalanceTicks)
+                        delta, receipt - current.LastReceipt, audioCadence.BalanceTicks,
+                        SustainedBeforeTicks: audioCadence.SustainedBalanceTicks)
                     : null;
                 return Restart(isVideo, raw, receipt,
                     CameraClockDiagnostic.Relative(CameraClockReason.NonIncreasing, isVideo, delta, 0,
@@ -145,7 +149,7 @@ internal sealed class RtspCameraClock
         // Compare durations over a bounded rolling window instead of
         // discarding the time surplus from a long interval before a burst.
         // Real missing-audio gaps remain allowed; window surplus expires
-        // after 32 intervals. A separate bounded signed balance detects
+        // after 64 intervals. A separate bounded signed balance detects
         // sustained drift below the rolling-window threshold.
         if (!isVideo && current.Count != 0 && audioSamples != 0)
         {
@@ -155,6 +159,8 @@ internal sealed class RtspCameraClock
             long sustainedBefore = audioCadence.SustainedBalanceTicks;
             long balance = audioCadence.Add(duration, sourceDelta);
             leadAfter = balance;
+            long sustained = audioCadence.SustainedBalanceTicks;
+            driftAfter = sustained;
 
             // Do not reject an incomplete startup window in the middle of
             // a burst. Enforce the bound once the window is full, before
@@ -162,16 +168,19 @@ internal sealed class RtspCameraClock
             bool ready = audioCadence.IsFull || Active ||
                 (source - current.FirstSource >= MinObservation &&
                     receipt - current.FirstReceipt >= MinObservation);
-            if (ready && (balance > MaxAudioCadenceError ||
-                audioCadence.SustainedBalanceTicks > MaxAudioCadenceError))
+            bool windowExceeded = balance > MaxAudioCadenceError;
+            bool driftExceeded = sustained > MaxAudioCadenceError;
+            if (ready && (windowExceeded || driftExceeded))
             {
-                bool sustainedOnly = balance <= MaxAudioCadenceError;
-                long observed = sustainedOnly ? audioCadence.SustainedBalanceTicks : balance;
+                // Preserve observed_ms semantics (rolling balance if it
+                // exceeded the limit, otherwise the cumulative balance).
+                long observed = windowExceeded ? balance : sustained;
+                string scope = windowExceeded ? (driftExceeded ? "both" : "window") : "drift";
                 return Restart(isVideo, raw, receipt,
                     CameraClockDiagnostic.Relative(CameraClockReason.AudioCadence, isVideo, observed,
                         MaxAudioCadenceError, new CameraClockAudioDiagnostic(audioSamples, duration,
                             sourceDelta, receipt - current.LastReceipt, leadBefore,
-                            sustainedOnly ? balance : null, sustainedOnly ? sustainedBefore : null)));
+                            balance, sustainedBefore, sustained, scope)));
             }
         }
 

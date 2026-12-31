@@ -15,7 +15,8 @@ internal enum CameraClockReason
 // Additional context for audio timing failures, in relative time only.
 internal readonly record struct CameraClockAudioDiagnostic(uint Samples, long DurationTicks,
     long SourceDeltaTicks, long ReceiptDeltaTicks, long LeadBeforeTicks,
-    long? WindowBalanceTicks = null, long? SustainedBeforeTicks = null);
+    long? WindowBalanceTicks = null, long? SustainedBeforeTicks = null,
+    long? SustainedBalanceTicks = null, string CadenceScope = null);
 
 internal readonly record struct CameraClockDiagnostic(CameraClockReason Reason, bool? Video = null,
     double? ObservedMs = null, double? LimitMs = null, CameraClockAudioDiagnostic? Audio = null)
@@ -44,9 +45,14 @@ internal readonly record struct CameraClockDiagnostic(CameraClockReason Reason, 
                 + " source_delta_ms=" + FormatMs(audio.SourceDeltaTicks)
                 + " receipt_delta_ms=" + FormatMs(audio.ReceiptDeltaTicks)
                 + " audio_lead_before_ms=" + FormatMs(audio.LeadBeforeTicks);
-            if (audio.WindowBalanceTicks is { } window && audio.SustainedBeforeTicks is { } sustained)
-                text += " cadence_scope=drift window_balance_ms=" + FormatMs(window)
-                    + " drift_before_ms=" + FormatMs(sustained);
+            if (audio.CadenceScope is { } scope)
+                text += " cadence_scope=" + scope;
+            if (audio.WindowBalanceTicks is { } window)
+                text += " window_balance_ms=" + FormatMs(window);
+            if (audio.SustainedBeforeTicks is { } sustained)
+                text += " drift_before_ms=" + FormatMs(sustained);
+            if (audio.SustainedBalanceTicks is { } drift)
+                text += " drift_after_ms=" + FormatMs(drift);
         }
         return text;
     }

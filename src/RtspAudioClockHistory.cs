@@ -8,11 +8,12 @@ namespace V380Decoder.src;
 // allocations, timers or buffering of the actual RTSP stream.
 internal sealed class RtspAudioClockHistory
 {
-    internal const int Capacity = 32;
+    internal const int Capacity = 64;
 
     private readonly record struct Observation(uint Samples, long DurationTicks,
         long? SourceDeltaTicks, long? ReceiptDeltaTicks, long LeadBeforeTicks,
-        long? LeadAfterTicks, bool WasActive, CameraClockReason Reason);
+        long? LeadAfterTicks, bool WasActive, CameraClockReason Reason,
+        long DriftBeforeTicks, long? DriftAfterTicks);
 
     private readonly Observation[] entries = new Observation[Capacity];
     private int next;
@@ -30,7 +31,8 @@ internal sealed class RtspAudioClockHistory
     // Deltas describe adjacent observed audio blocks, independently of
     // validator resets. An unknown or out-of-range timestamp is not guessed.
     internal void Add(ulong? sourceMs, long receipt, uint samples, long duration,
-        long leadBefore, long? leadAfter, bool wasActive, CameraClockReason reason)
+        long leadBefore, long? leadAfter, bool wasActive, CameraClockReason reason,
+        long driftBefore, long? driftAfter)
     {
         if (sourceMs is 0) sourceMs = null;
         long? sourceDelta = null;
@@ -49,7 +51,7 @@ internal sealed class RtspAudioClockHistory
         previousSourceMs = sourceMs;
         previousReceipt = receipt;
         entries[next] = new(samples, duration, sourceDelta, receiptDelta,
-            leadBefore, leadAfter, wasActive, reason);
+            leadBefore, leadAfter, wasActive, reason, driftBefore, driftAfter);
         next = (next + 1) % Capacity;
         if (Count < Capacity) Count++;
     }
@@ -64,7 +66,7 @@ internal sealed class RtspAudioClockHistory
     {
         var text = new StringBuilder("count=");
         text.Append(Count.ToString(CultureInfo.InvariantCulture));
-        text.Append(" columns=samples,duration_ms,source_delta_ms,receipt_delta_ms,lead_before_ms,lead_after_ms,mode_before,result history=");
+        text.Append(" columns=samples,duration_ms,source_delta_ms,receipt_delta_ms,lead_before_ms,lead_after_ms,mode_before,result,drift_before_ms,drift_after_ms history=");
         int start = (next + Capacity - Count) % Capacity;
         for (int i = 0; i < Count; i++)
         {
@@ -77,7 +79,9 @@ internal sealed class RtspAudioClockHistory
                 .Append(FormatMs(item.LeadBeforeTicks)).Append(',')
                 .Append(FormatMs(item.LeadAfterTicks)).Append(',')
                 .Append(item.WasActive ? "camera" : "receipt").Append(',')
-                .Append(item.Reason.ToString());
+                .Append(item.Reason.ToString()).Append(',')
+                .Append(FormatMs(item.DriftBeforeTicks)).Append(',')
+                .Append(FormatMs(item.DriftAfterTicks));
         }
         return text.ToString();
     }

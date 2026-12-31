@@ -11,7 +11,8 @@ internal sealed class RtspCameraClock
     private const long MaxObservation = 6000 * Ms;
     private const long MaxTrackGap = 1000 * Ms;
     private const long MaxRateError = 200 * Ms; // initial source/receipt clock validation
-    private const long MaxAudioCadenceError = 200 * Ms; // decoded audio vs. source clock
+    private const long MaxAudioCadenceWindowError = 400 * Ms; // rolling decoded duration vs. source clock
+    private const long MaxAudioDriftError = 200 * Ms; // cumulative deficit and surplus credit cap
     private const long MaxInitialSkew = 150 * Ms;
     private const long MaxBehind = 500 * Ms;
     private const long MaxAhead = 100 * Ms;
@@ -32,7 +33,7 @@ internal sealed class RtspCameraClock
 
     private Track video, audio;
     private readonly RtspAudioClockHistory audioHistory = new();
-    private readonly RtspAudioCadenceWindow audioCadence = new(MaxAudioCadenceError);
+    private readonly RtspAudioCadenceWindow audioCadence = new(MaxAudioDriftError);
     private ulong origin;
     private long offset;
     internal bool Active { get; private set; }
@@ -168,19 +169,21 @@ internal sealed class RtspCameraClock
             bool ready = audioCadence.IsFull || Active ||
                 (source - current.FirstSource >= MinObservation &&
                     receipt - current.FirstReceipt >= MinObservation);
-            bool windowExceeded = balance > MaxAudioCadenceError;
-            bool driftExceeded = sustained > MaxAudioCadenceError;
+            bool windowExceeded = balance > MaxAudioCadenceWindowError;
+            bool driftExceeded = sustained > MaxAudioDriftError;
             if (ready && (windowExceeded || driftExceeded))
             {
                 // Preserve observed_ms semantics (rolling balance if it
                 // exceeded the limit, otherwise the cumulative balance).
                 long observed = windowExceeded ? balance : sustained;
+                long limit = windowExceeded ? MaxAudioCadenceWindowError : MaxAudioDriftError;
                 string scope = windowExceeded ? (driftExceeded ? "both" : "window") : "drift";
                 return Restart(isVideo, raw, receipt,
                     CameraClockDiagnostic.Relative(CameraClockReason.AudioCadence, isVideo, observed,
-                        MaxAudioCadenceError, new CameraClockAudioDiagnostic(audioSamples, duration,
+                        limit, new CameraClockAudioDiagnostic(audioSamples, duration,
                             sourceDelta, receipt - current.LastReceipt, leadBefore,
-                            balance, sustainedBefore, sustained, scope)));
+                            balance, sustainedBefore, sustained, scope,
+                            MaxAudioCadenceWindowError, MaxAudioDriftError)));
             }
         }
 

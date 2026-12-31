@@ -154,8 +154,12 @@ The audio cadence check compares decoded duration with source elapsed time
 over the most recent 64 measured intervals, retaining signed time surplus
 only until it leaves the window. A separate cumulative signed balance,
 with surplus capped at 200 ms, detects small sustained deficits that could
-otherwise be hidden by a short window. A positive deficit above 200 ms
-in either check rejects the clock; genuine gaps remain supported.
+otherwise be hidden by a short window. A positive deficit above 400 ms
+in the rolling window or above 200 ms in the cumulative balance rejects the
+clock; genuine gaps remain supported. The surplus cap remains 200 ms.
+With these values, a rolling deficit above 400 ms necessarily also exceeds
+the drift bound, since the drift balance can start the window no lower than
+-200 ms. The rolling guard and its diagnostics are retained independently.
 An incomplete startup window can recover from a burst, but the limit is
 enforced once the window is full,
 before the clock can be confirmed, and throughout active timing.
@@ -175,11 +179,14 @@ after the current block (positive when decoded duration exceeds source
 elapsed time); `audio_lead_before_ms` is the previous rolling balance.
 For every `AudioCadence` failure, `cadence_scope=window|drift|both` identifies
 which bound was exceeded, and `window_balance_ms`, `drift_before_ms`, and
-`drift_after_ms` show both balances even when only one guard fails.
-When only the cumulative guard fails, `observed_ms` is its updated balance.
+`drift_after_ms` show both balances. `window_limit_ms=400` and
+`drift_limit_ms=200` report the separate limits.
+When only the cumulative guard fails, `observed_ms` and `limit_ms` refer to
+the cumulative balance and its limit; otherwise they refer to the rolling
+window and its limit.
 For `NonIncreasing`, `observed_ms` is the rejected source timestamp delta;
-the prior window and drift balances are reported without applying cadence. The audio cadence limit and initial
-source/receipt rate error limit remain separate constants, both 200 ms.
+the prior window and drift balances are reported without applying cadence.
+The initial source/receipt rate error limit remains a separate 200 ms constant.
 Trial-rejection logs are rate-limited to one per 15 seconds, but all rejected
 observations are counted. Each automatic validation-loss or logged trial
 rejection also emits a single `timing=audio-clock-history` line when audio

@@ -16,7 +16,8 @@ internal enum CameraClockReason
 internal readonly record struct CameraClockAudioDiagnostic(uint Samples, long DurationTicks,
     long SourceDeltaTicks, long ReceiptDeltaTicks, long LeadBeforeTicks,
     long? WindowBalanceTicks = null, long? SustainedBeforeTicks = null,
-    long? SustainedBalanceTicks = null, string CadenceScope = null);
+    long? SustainedBalanceTicks = null, string CadenceScope = null,
+    long? WindowLimitTicks = null, long? DriftLimitTicks = null);
 
 internal readonly record struct CameraClockDiagnostic(CameraClockReason Reason, bool? Video = null,
     double? ObservedMs = null, double? LimitMs = null, CameraClockAudioDiagnostic? Audio = null)
@@ -53,6 +54,10 @@ internal readonly record struct CameraClockDiagnostic(CameraClockReason Reason, 
                 text += " drift_before_ms=" + FormatMs(sustained);
             if (audio.SustainedBalanceTicks is { } drift)
                 text += " drift_after_ms=" + FormatMs(drift);
+            if (audio.WindowLimitTicks is { } windowLimit)
+                text += " window_limit_ms=" + FormatMs(windowLimit);
+            if (audio.DriftLimitTicks is { } driftLimit)
+                text += " drift_limit_ms=" + FormatMs(driftLimit);
         }
         return text;
     }

@@ -84,8 +84,9 @@ public class RtspCameraClockDiagnosticsTests
         Assert.Equal(200d, diagnostic.LimitMs);
         Assert.Equal("reason=AudioCadence track=audio observed_ms=208.125 limit_ms=200" +
             " audio_samples=505 audio_duration_ms=63.125 source_delta_ms=40" +
-            " receipt_delta_ms=44 audio_lead_before_ms=185", diagnostic.Describe());
-        Assert.EndsWith("505,63.125,40,44,185,208.125,camera,AudioCadence", clock.DescribeAudioHistory());
+            " receipt_delta_ms=44 audio_lead_before_ms=185" +
+            " cadence_scope=both window_balance_ms=208.125 drift_before_ms=185 drift_after_ms=208.125", diagnostic.Describe());
+        Assert.EndsWith("505,63.125,40,44,185,208.125,camera,AudioCadence,185,208.125", clock.DescribeAudioHistory());
     }
 
     [Fact]
@@ -125,7 +126,7 @@ public class RtspCameraClockDiagnosticsTests
             clock.Map(true, Epoch + 2080, 2080 * Ms);
             clock.Map(false, Epoch + 2040, 2080 * Ms, 505);
             Assert.True(clock.Active);
-            Assert.EndsWith("505,63.125,0,40,23.125,86.25,camera,None",
+            Assert.EndsWith("505,63.125,0,40,23.125,86.25,camera,None,23.125,86.25",
                 clock.DescribeAudioHistory());
             receipt += 40;
         }
@@ -138,9 +139,10 @@ public class RtspCameraClockDiagnosticsTests
         Assert.Equal(0d, diagnostic.LimitMs);
         Assert.Equal($"reason=NonIncreasing track=audio observed_ms={delta} limit_ms=0" +
             " audio_samples=505 audio_duration_ms=63.125" +
-            $" source_delta_ms={delta} receipt_delta_ms=40 audio_lead_before_ms={leadBefore}",
+            $" source_delta_ms={delta} receipt_delta_ms=40 audio_lead_before_ms={leadBefore}" +
+            $" drift_before_ms={leadBefore}",
             diagnostic.Describe());
-        Assert.EndsWith($"505,63.125,{delta},40,{leadBefore},na,camera,NonIncreasing",
+        Assert.EndsWith($"505,63.125,{delta},40,{leadBefore},na,camera,NonIncreasing,{leadBefore},na",
             clock.DescribeAudioHistory());
     }
 
@@ -154,8 +156,8 @@ public class RtspCameraClockDiagnosticsTests
         clock.Map(false, Epoch + 2040, 2120 * Ms, 505);
         Assert.False(clock.Active);
         clock.Map(false, Epoch + 2070, 2140 * Ms, 505);
-        Assert.EndsWith("505,63.125,0,40,86.25,na,camera,NonIncreasing;" +
-            "505,63.125,30,20,0,33.125,receipt,None", clock.DescribeAudioHistory());
+        Assert.EndsWith("505,63.125,0,40,86.25,na,camera,NonIncreasing,86.25,na;" +
+            "505,63.125,30,20,0,33.125,receipt,None,0,33.125", clock.DescribeAudioHistory());
 
         clock = Confirm();
         clock.Map(true, Epoch + 2000, 2040 * Ms);
@@ -163,13 +165,13 @@ public class RtspCameraClockDiagnosticsTests
         clock.Map(false, Epoch + 2040, 2040 * Ms, 320);
         // Audio deltas remain available even though a video rejection reset
         // the validator's audio track and no audio cadence was evaluated.
-        Assert.EndsWith("320,40,40,40,0,na,receipt,None", clock.DescribeAudioHistory());
+        Assert.EndsWith("320,40,40,40,0,na,receipt,None,0,na", clock.DescribeAudioHistory());
         Assert.DoesNotContain(Epoch.ToString(), clock.DescribeAudioHistory());
 
         clock.Reset();
         Assert.Null(clock.DescribeAudioHistory());
         clock.Map(false, Epoch + 5000, 5000 * Ms, 320);
-        Assert.EndsWith("320,40,na,na,0,na,receipt,None", clock.DescribeAudioHistory());
+        Assert.EndsWith("320,40,na,na,0,na,receipt,None,0,na", clock.DescribeAudioHistory());
     }
 
     [Fact]
@@ -190,7 +192,63 @@ public class RtspCameraClockDiagnosticsTests
             Assert.True(clock.Active);
             Assert.Equal(CameraClockReason.None, clock.LastRejection.Reason);
         }
-        Assert.EndsWith("505,63.125,32,32,15.875,47,camera,None", clock.DescribeAudioHistory());
+        Assert.EndsWith("505,63.125,32,32,15.875,47,camera,None,15.875,47", clock.DescribeAudioHistory());
+    }
+
+    [Fact]
+    public void LongerWindowRetainsSurplusFromPrevious32Intervals()
+    {
+        // Field failure: the last 32 intervals alone had a 272 ms deficit.
+        // Reconstruct the preceding 32 from the logged rolling balances
+        // using constant 505-sample blocks. The combined deficit is 99 ms.
+        int[] deltas = [20, 80, 21, 139, 22, 67, 22, 120, 37, 82, 40, 82, 45, 114, 39, 81,
+            41, 38, 61, 108, 31, 90, 41, 69, 23, 40, 139, 58, 20, 20, 281, 122,
+            48, 61, 19, 50, 24, 52, 13, 47, 14, 130, 19, 20, 80, 110, 21, 19,
+            120, 111, 19, 24, 107, 110, 19, 20, 130, 110, 20, 48, 54, 48, 59, 22];
+        var clock = Confirm();
+        long t = 2000;
+        foreach (int delta in deltas)
+        {
+            t += delta;
+            clock.Map(true, Epoch + (ulong)t, t * Ms);
+            Assert.Equal(t * Ms, clock.Map(false, Epoch + (ulong)t, t * Ms, 505));
+            Assert.True(clock.Active);
+            Assert.Equal(CameraClockReason.None, clock.LastRejection.Reason);
+        }
+
+        Assert.StartsWith("count=64 columns=", clock.DescribeAudioHistory());
+        Assert.EndsWith("505,63.125,22,22,57.875,99,camera,None,57.875,99",
+            clock.DescribeAudioHistory());
+    }
+
+    [Fact]
+    public void WindowOnlyFailureReportsBothBalances()
+    {
+        var clock = Confirm();
+        long t = 2000;
+        void Observe(int delta, uint samples)
+        {
+            t += delta;
+            clock.Map(true, Epoch + (ulong)t, t * Ms);
+            clock.Map(false, Epoch + (ulong)t, t * Ms, samples);
+        }
+        // A genuine gap supplies capped cumulative credit. Age its
+        // surplus out of the sliding window while keeping that credit.
+        Observe(300, 320);
+        for (int i = 0; i < 64; i++) Observe(40, 320);
+        for (int i = 0; i < 8; i++)
+        {
+            Observe(40, 505);
+            Assert.True(clock.Active);
+        }
+        Observe(40, 505);
+        Assert.False(clock.Active);
+        Assert.Equal(CameraClockReason.AudioCadence, clock.LastRejection.Reason);
+        Assert.Equal(208.125d, clock.LastRejection.ObservedMs);
+        Assert.EndsWith("cadence_scope=window window_balance_ms=208.125 drift_before_ms=-15 drift_after_ms=8.125",
+            clock.LastRejection.Describe());
+        Assert.EndsWith("505,63.125,40,40,185,208.125,camera,AudioCadence,-15,8.125",
+            clock.DescribeAudioHistory());
     }
 
     [Fact]
@@ -211,7 +269,7 @@ public class RtspCameraClockDiagnosticsTests
         Observe(0);
         for (int i = 0; i < 6; i++) Observe(20);
         Assert.False(clock.Active);
-        Assert.EndsWith("505,63.125,20,20,215.625,258.75,receipt,None",
+        Assert.EndsWith("505,63.125,20,20,215.625,258.75,receipt,None,215.625,258.75",
             clock.DescribeAudioHistory());
         Observe(263);
         for (int i = 0; i < 40; i++) Observe(i % 8 == 7 ? 64 : 63);
@@ -237,7 +295,7 @@ public class RtspCameraClockDiagnosticsTests
     public void SmallSustainedAudioDeficitIsNotHiddenByShortWindow()
     {
         var clock = Confirm();
-        // One millisecond per block is only 32 ms in a full rolling window,
+        // One millisecond per block is only 64 ms in a full rolling window,
         // but would otherwise grow without limit in the RTP audio timeline.
         for (long i = 1; i <= 201; i++)
         {
@@ -250,9 +308,9 @@ public class RtspCameraClockDiagnosticsTests
         Assert.Equal(CameraClockReason.AudioCadence, clock.LastRejection.Reason);
         Assert.Equal(201d, clock.LastRejection.ObservedMs);
         Assert.Equal(200d, clock.LastRejection.LimitMs);
-        Assert.EndsWith("cadence_scope=drift window_balance_ms=32 drift_before_ms=200",
+        Assert.EndsWith("cadence_scope=drift window_balance_ms=64 drift_before_ms=200 drift_after_ms=201",
             clock.LastRejection.Describe());
-        Assert.EndsWith("328,41,40,40,32,32,camera,AudioCadence", clock.DescribeAudioHistory());
+        Assert.EndsWith("328,41,40,40,64,64,camera,AudioCadence,200,201", clock.DescribeAudioHistory());
     }
 
     [Fact]
@@ -313,7 +371,8 @@ public class RtspCameraClockDiagnosticsTests
         Assert.Equal(1, metrics.LossCount(CameraClockReason.AudioCadence));
         Assert.Equal("reason=AudioCadence track=audio observed_ms=460 limit_ms=200" +
             " audio_samples=4000 audio_duration_ms=500 source_delta_ms=40" +
-            " receipt_delta_ms=40 audio_lead_before_ms=0", metrics.LastLoss);
+            " receipt_delta_ms=40 audio_lead_before_ms=0" +
+            " cadence_scope=both window_balance_ms=460 drift_before_ms=0 drift_after_ms=460", metrics.LastLoss);
         Assert.Equal(metrics.LastLoss, metrics.LastRejection);
         Assert.DoesNotContain(Epoch.ToString(), metrics.LastLoss);
     }

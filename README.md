@@ -151,7 +151,7 @@ rate, decoded-audio cadence, and cross-track offset error. Video timestamps
 must be strictly increasing. Audio with decoded samples permits one isolated
 zero delta, not a second consecutive zero delta or a backward timestamp.
 The audio cadence check compares decoded duration with source elapsed time
-over the most recent 32 measured intervals, retaining signed time surplus
+over the most recent 64 measured intervals, retaining signed time surplus
 only until it leaves the window. A separate cumulative signed balance,
 with surplus capped at 200 ms, detects small sustained deficits that could
 otherwise be hidden by a short window. A positive deficit above 200 ms
@@ -173,21 +173,26 @@ also include decoded `audio_samples`, `audio_duration_ms`, the relative
 For `AudioCadence`, `observed_ms` is the signed rolling-window balance
 after the current block (positive when decoded duration exceeds source
 elapsed time); `audio_lead_before_ms` is the previous rolling balance.
-If only the cumulative guard fails, `cadence_scope=drift` identifies the
-cumulative value in `observed_ms` and includes `window_balance_ms` and
-`drift_before_ms` for context. For `NonIncreasing`, `observed_ms` is the rejected source timestamp delta,
-and cadence is not updated. The audio cadence limit and initial
+For every `AudioCadence` failure, `cadence_scope=window|drift|both` identifies
+which bound was exceeded, and `window_balance_ms`, `drift_before_ms`, and
+`drift_after_ms` show both balances even when only one guard fails.
+When only the cumulative guard fails, `observed_ms` is its updated balance.
+For `NonIncreasing`, `observed_ms` is the rejected source timestamp delta;
+the prior window and drift balances are reported without applying cadence. The audio cadence limit and initial
 source/receipt rate error limit remain separate constants, both 200 ms.
 Trial-rejection logs are rate-limited to one per 15 seconds, but all rejected
 observations are counted. Each automatic validation-loss or logged trial
 rejection also emits a single `timing=audio-clock-history` line when audio
-observations are available. It contains at most the last 32 decoded audio
+observations are available. It contains at most the last 64 decoded audio
 blocks, oldest first, as semicolon-separated rows with the column names
 provided in the line. Source and receipt deltas are relative to the preceding
 observed audio block, even across automatic validation resets. The lead fields
 are the signed balances of the cadence window before and after the current
-observation, including expiration of its oldest interval at capacity; `na` marks
-an unavailable delta or a cadence calculation that was not performed. The
+observation, including expiration of its oldest interval at capacity.
+The appended `drift_before_ms` and `drift_after_ms` columns preserve the
+cumulative balance for every audio observation, including histories emitted
+for video or other validation failures. `na` marks an unavailable delta or
+a cadence calculation that was not performed. The
 mode before processing and the result (rejection reason or `None`) identify
 which observations were accepted, rejected, or part of a validation trial.
 The diagnostic ring is cleared on explicit source resets and is populated

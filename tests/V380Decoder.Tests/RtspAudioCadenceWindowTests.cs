@@ -8,12 +8,12 @@ public class RtspAudioCadenceWindowTests
     private const long Ms = TimeSpan.TicksPerMillisecond;
 
     [Fact]
-    public void SignedSurplusExpiresAfterExactly32IntervalsAndResetClearsWindow()
+    public void SignedSurplusExpiresAfterExactly64IntervalsAndResetClearsWindow()
     {
         var window = new RtspAudioCadenceWindow(200 * Ms);
         Assert.Equal(-200 * Ms, window.Add(63 * Ms, 263 * Ms));
         Assert.False(window.IsFull);
-        for (int i = 0; i < 30; i++)
+        for (int i = 0; i < 62; i++)
         {
             Assert.Equal(-200 * Ms, window.Add(63 * Ms, 63 * Ms));
             Assert.False(window.IsFull);

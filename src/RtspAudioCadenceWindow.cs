@@ -4,7 +4,7 @@ namespace V380Decoder.src;
 // No audio payloads, scheduling, resampling or additional playout delay.
 internal sealed class RtspAudioCadenceWindow
 {
-    internal const int Capacity = 32;
+    internal const int Capacity = 64;
 
     private readonly long[] errors = new long[Capacity];
     private readonly long maxSurplusTicks;

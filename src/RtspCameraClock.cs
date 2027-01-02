@@ -20,11 +20,13 @@ internal sealed class RtspCameraClock
     // Bound subtraction and multiplication even for arbitrary wire values.
     internal const ulong MaxRelativeMs = 365UL * 24 * 3600 * 1000;
 
+    private const int MaxConsecutiveZeroAudioDeltas = 2;
+
     private struct Track
     {
         internal int Count;
         internal long FirstSource, FirstReceipt, LastSource, LastReceipt;
-        internal bool RepeatedTimestamp;
+        internal int ConsecutiveZeroDeltas;
         internal long Offset => LastReceipt - LastSource;
         internal bool Confirmed => Count >= 10 &&
             LastSource - FirstSource >= MinObservation &&
@@ -107,11 +109,10 @@ internal sealed class RtspCameraClock
         if (current.Count != 0)
         {
             long delta = source - current.LastSource;
-            // Batched audio can carry one repeated timestamp. Keep video
-            // strictly increasing, reject backward audio values, and reject
-            // a second consecutive zero delta (stalled audio source clock).
+            // A batch can contain three decoded audio blocks with one timestamp.
+            // Count zero intervals per track so interleaved video cannot reset the run.
             if (delta < 0 || (delta == 0 &&
-                (isVideo || audioSamples == 0 || current.RepeatedTimestamp)))
+                (isVideo || audioSamples == 0 || current.ConsecutiveZeroDeltas >= MaxConsecutiveZeroAudioDeltas)))
             {
                 // Capture audio context before restarting, without updating
                 // cadence for the rejected source timestamp.
@@ -134,7 +135,7 @@ internal sealed class RtspCameraClock
             if (arrival > MaxTrackGap)
                 return Restart(isVideo, raw, receipt,
                     CameraClockDiagnostic.Relative(CameraClockReason.ReceiptGap, isVideo, arrival, MaxTrackGap));
-            current.RepeatedTimestamp = delta == 0;
+            current.ConsecutiveZeroDeltas = delta == 0 ? current.ConsecutiveZeroDeltas + 1 : 0;
         }
         if (other.Count != 0)
         {

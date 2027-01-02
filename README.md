@@ -148,8 +148,10 @@ With the experimental mode enabled, the bridge starts with receipt timing
 and uses the candidate clock only after both native video and IMA audio
 have at least ten observations spanning at least two seconds, with bounded
 rate, decoded-audio cadence, and cross-track offset error. Video timestamps
-must be strictly increasing. Audio with decoded samples permits one isolated
-zero delta, not a second consecutive zero delta or a backward timestamp.
+must be strictly increasing. Decoded audio permits up to two consecutive zero deltas
+(three blocks sharing one timestamp). A positive audio delta clears the count.
+A third consecutive zero delta or any backward timestamp resets validation.
+Both accepted repeats still count toward audio cadence and drift.
 The audio cadence check compares decoded duration with source elapsed time
 over the most recent 64 measured intervals, retaining signed time surplus
 only until it leaves the window. A separate cumulative signed balance,

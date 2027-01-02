@@ -111,7 +111,8 @@ public class RtspCameraClockDiagnosticsTests
     }
 
     [Theory]
-    [InlineData(2040, 0, true, "86.25")]
+    [InlineData(2040, 0, true, "149.375")]
+    [InlineData(2039, -1, true, "149.375")]
     [InlineData(2039, -1, false, "23.125")]
     public void StalledOrBackwardAudioShowsContextWithoutApplyingCadence(int source, int delta,
         bool repeatFirst, string leadBefore)
@@ -129,7 +130,12 @@ public class RtspCameraClockDiagnosticsTests
             Assert.True(clock.Active);
             Assert.EndsWith("505,63.125,0,40,23.125,86.25,camera,None,23.125,86.25",
                 clock.DescribeAudioHistory());
-            receipt += 40;
+            clock.Map(true, Epoch + 2120, 2120 * Ms);
+            clock.Map(false, Epoch + 2040, 2120 * Ms, 505);
+            Assert.True(clock.Active);
+            Assert.EndsWith("505,63.125,0,40,86.25,149.375,camera,None,86.25,149.375",
+                clock.DescribeAudioHistory());
+            receipt += 80;
         }
         clock.Map(true, Epoch + (ulong)receipt, receipt * Ms);
         clock.Map(false, Epoch + (ulong)source, receipt * Ms, 505);
@@ -155,9 +161,11 @@ public class RtspCameraClockDiagnosticsTests
         clock.Map(false, Epoch + 2040, 2080 * Ms, 505);
         Assert.True(clock.Active);
         clock.Map(false, Epoch + 2040, 2120 * Ms, 505);
+        Assert.True(clock.Active);
+        clock.Map(false, Epoch + 2040, 2160 * Ms, 505);
         Assert.False(clock.Active);
-        clock.Map(false, Epoch + 2070, 2140 * Ms, 505);
-        Assert.EndsWith("505,63.125,0,40,86.25,na,camera,NonIncreasing,86.25,na;" +
+        clock.Map(false, Epoch + 2070, 2180 * Ms, 505);
+        Assert.EndsWith("505,63.125,0,40,149.375,na,camera,NonIncreasing,149.375,na;" +
             "505,63.125,30,20,0,33.125,receipt,None,0,33.125", clock.DescribeAudioHistory());
 
         clock = Confirm();
@@ -351,7 +359,29 @@ public class RtspCameraClockDiagnosticsTests
     }
 
     [Fact]
-    public void IsolatedRepeatedAudioTimestampKeepsExactRtpSampleCadence()
+    public void ThirdRepeatRestartsTrialWithFreshCounter()
+    {
+        var clock = Confirm();
+        for (int i = 1; i <= 6; i++)
+        {
+            clock.Map(false, Epoch + 2000, (2000 + i * 40) * Ms, 320);
+            Assert.Equal(i % 3 == 0 ? CameraClockReason.NonIncreasing : CameraClockReason.None,
+                clock.LastRejection.Reason);
+            Assert.Equal(i < 3, clock.Active);
+        }
+    }
+
+    [Fact]
+    public void RepeatedAudioWithoutDecodedSamplesStillRejectsImmediately()
+    {
+        var clock = Confirm();
+        clock.Map(false, Epoch + 2000, 2040 * Ms, 0);
+        Assert.False(clock.Active);
+        Assert.Equal(CameraClockReason.NonIncreasing, clock.LastRejection.Reason);
+    }
+
+    [Fact]
+    public void TwoRepeatsPerBatchKeepExactRtpSampleCadence()
     {
         var time = new ManualTime();
         var clock = new RtspMediaClock(time, 0, 0, useCameraClock: true);
@@ -367,11 +397,15 @@ public class RtspCameraClockDiagnosticsTests
 
         uint first = Observe(2040, 2040);
         uint repeated = Observe(2080, 2040);
-        uint recovered = Observe(2120, 2120);
-        uint anotherRepeat = Observe(2160, 2120);
+        uint secondRepeat = Observe(2120, 2040);
+        uint recovered = Observe(2160, 2160);
+        uint anotherRepeat = Observe(2200, 2160);
+        uint last = Observe(2240, 2160);
         Assert.Equal(320u, unchecked(repeated - first));
-        Assert.Equal(320u, unchecked(recovered - repeated));
+        Assert.Equal(320u, unchecked(secondRepeat - repeated));
+        Assert.Equal(320u, unchecked(recovered - secondRepeat));
         Assert.Equal(320u, unchecked(anotherRepeat - recovered));
+        Assert.Equal(320u, unchecked(last - anotherRepeat));
         Assert.Equal(0, clock.GetCameraClockMetrics().ValidationLosses);
     }
 
